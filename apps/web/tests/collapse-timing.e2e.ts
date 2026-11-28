@@ -49,11 +49,22 @@ describe.skipIf(MODE === 'record')('web e2e: recorded collapse timing', () => {
     expect(prompts).toHaveLength(1)
     prompt = prompts[0]!
     const continuation = deriveReplayScript(parseSeedFixture(fixture).events).at(-1)
-    expect(continuation?.kind).toBe('chunks')
+    if (continuation?.kind !== 'chunks') throw new Error('Expected a chunked final response')
+    const blockStarts = continuation.chunks.filter(chunk => chunk.type === 'block-start')
+    expect(blockStarts.map(chunk => chunk.blockType)).toEqual(['reasoning', 'text'])
+    const reasoningIndex = blockStarts[0]?.index
+    const textIndex = blockStarts[1]?.index
+    if (reasoningIndex === undefined || textIndex === undefined) throw new Error('Expected reasoning and text blocks')
+    // Text streams first so the later reasoning delta flips the Turn process flag.
+    const chunks = [
+      ...continuation.chunks.filter(chunk => 'index' in chunk && chunk.index === textIndex),
+      ...continuation.chunks.filter(chunk => 'index' in chunk && chunk.index === reasoningIndex),
+      ...continuation.chunks.filter(chunk => !('index' in chunk)),
+    ]
     replayDir = await mkdtemp(join(tmpdir(), 'dsh-collapse-timing-replay-'))
     const replayOverride = join(replayDir, 'replay.override.json')
     // Reuse the recorded final reasoning and answer without repeating historical tool-call ids.
-    await writeFile(replayOverride, JSON.stringify([continuation]))
+    await writeFile(replayOverride, JSON.stringify([{ ...continuation, chunks }]))
     scaffold = await launchWebScaffold({
       replayFixture: SEED,
       replayOverride,

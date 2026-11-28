@@ -1116,6 +1116,75 @@ describe('built-in conversation node Definitions', () => {
     expect(processNotifications).toBe(0)
   })
 
+  it('notifies the Turn process source when reasoning arrives after the answer text', () => {
+    // Reasoning that streams after text leaves the Step number unchanged while
+    // `hasNonReplyProcess` flips for the whole Turn.
+    const entries = [
+      at(1, 'turn/start', { turn: 1 }),
+      at(2, 'step/start', { turn: 1, step: 1 }),
+      at(3, 'assistant/live-chunk', {
+        turn: 1, step: 1, chunk: { type: 'text-delta', index: 1, text: 'answer' },
+      }),
+    ]
+    const value = assembler(entries)
+    const before = snapshot(value)
+    const control = node(before, 'turn-process')
+    if (control === undefined) throw new Error('Turn-process node is unavailable')
+    const processSource = before.nodes.processSource(control.key)
+    const presentation = processSource.getSnapshot()
+    if (presentation === undefined) throw new Error('Turn-process presentation is unavailable')
+    let processNotifications = 0
+    processSource.subscribe(() => { processNotifications++ })
+
+    value.append(at(4, 'assistant/live-chunk', {
+      turn: 1, step: 1, chunk: { type: 'reasoning-delta', index: 0, text: 'thinking' },
+    }))
+    value.flush()
+
+    const after = snapshot(value).nodes.processSource(control.key).getSnapshot()
+    const recomputed = assembler([...entries, at(4, 'assistant/live-chunk', {
+      turn: 1, step: 1, chunk: { type: 'reasoning-delta', index: 0, text: 'thinking' },
+    })])
+    const fresh = snapshot(recomputed)
+    const freshControl = node(fresh, 'turn-process')
+    if (freshControl === undefined) throw new Error('recomputed Turn-process node is unavailable')
+
+    expect(presentation.hasNonReplyProcess).toBe(false)
+    expect(processNotifications).toBe(1)
+    expect(after?.hasNonReplyProcess).toBe(true)
+    expect(after).toEqual(fresh.nodes.processSource(freshControl.key).getSnapshot())
+  })
+
+  it('notifies the Turn process source when a failed Team command becomes visible', () => {
+    const entries = [
+      at(1, 'turn/start', { turn: 1 }),
+      at(2, 'command/run', {
+        commandId: 'team-command-1', name: 'team', args: 'on', source: { kind: 'user' },
+      }),
+    ]
+    const value = assembler(entries)
+    const before = snapshot(value)
+    const control = node(before, 'turn-process')
+    if (control === undefined) throw new Error('Turn-process node is unavailable')
+    const processSource = before.nodes.processSource(control.key)
+    const presentation = processSource.getSnapshot()
+    if (presentation === undefined) throw new Error('Turn-process presentation is unavailable')
+    let processNotifications = 0
+    processSource.subscribe(() => { processNotifications++ })
+
+    value.append(at(3, 'command/done', {
+      commandId: 'team-command-1', kind: 'error', text: 'Team toggle failed',
+    }))
+    value.flush()
+
+    const after = snapshot(value).nodes.processSource(control.key).getSnapshot()
+    expect(presentation.hasExternalProcess).toBe(false)
+    expect(presentation.hasNonReplyProcess).toBe(false)
+    expect(processNotifications).toBe(1)
+    expect(after?.hasExternalProcess).toBe(true)
+    expect(after?.hasNonReplyProcess).toBe(true)
+  })
+
   it('notifies process sources only for Nodes in the changed Turn', () => {
     const value = assembler([
       at(1, 'turn/start', { turn: 1 }),

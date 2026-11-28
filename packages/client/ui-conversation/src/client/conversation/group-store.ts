@@ -77,9 +77,14 @@ export class ConversationGroupStore<Data> implements ConversationGroupedView<Dat
     update: GroupUpdate<Data>,
     readNode: (key: NodeKey) => ConversationViewNode | undefined,
   ): void {
+    const appended = update.groups.kind === 'apply' ? update.appendedEntries : undefined
     const nextRoot = update.entries === undefined
       ? this.root
-      : reuseReferences(this.root, update.entries, sameEntry)
+      : appended === undefined
+        ? reuseReferences(this.root, update.entries, sameEntry)
+        // A vouched append that contributes no entry (an appended Node joining an
+        // existing group) must not allocate a new root array: consumers compare it.
+        : appended.length === 0 ? this.root : [...this.root, ...appended]
     const nextRootGroups = nextRoot === this.root ? this.rootGroups : this.collectRootGroups(nextRoot)
     const { upserts, removes } = this.collectChanges(update)
     const replaceReferences = update.groups.kind === 'replace'
@@ -127,7 +132,11 @@ export class ConversationGroupStore<Data> implements ConversationGroupedView<Dat
       parts.add(reference.groupPart)
     }
 
-    if (replaceReferences || nextRoot !== this.root) {
+    if (appended !== undefined && !replaceReferences) {
+      // Vouched pure append: existing root references stay valid; only the
+      // appended node entries need registering. Upserted members below are
+      // already part of the appended entries, so no extra accounting.
+    } else if (replaceReferences || nextRoot !== this.root) {
       for (const entry of this.root) if (entry.kind === 'node') removeReference(entry)
     }
     for (const key of removes) {
@@ -139,7 +148,9 @@ export class ConversationGroupStore<Data> implements ConversationGroupedView<Dat
         for (const member of previous.members) removeReference(member)
       }
     }
-    if (replaceReferences || nextRoot !== this.root) {
+    if (appended !== undefined && !replaceReferences) {
+      for (const entry of appended) if (entry.kind === 'node') addReference(entry)
+    } else if (replaceReferences || nextRoot !== this.root) {
       for (const entry of nextRoot) if (entry.kind === 'node') addReference(entry)
     }
     for (const [key, next] of upserts) {

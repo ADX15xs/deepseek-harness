@@ -1,0 +1,20 @@
+{
+  "release": "0.2.2-rc.5",
+  "generatedFrom": "dsh-v0.2.2-rc.5 sources plus the patch commits",
+  "targets": [
+    {
+      "entry": "/dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js",
+      "descriptorPath": "node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js",
+      "payload": "ui-chat.client.js",
+      "baselineSha": "8f2ed1c092f54fa720424c65fbf18b838d12edc6e73f4fa1e212a1b688934105",
+      "patchedSha": "84340c29ecb848ffadf2b0affd348498f9307e49edc5f03a56afb929a970dfed"
+    },
+    {
+      "entry": "/dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js",
+      "descriptorPath": "node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js",
+      "payload": "ui-conversation.client.js",
+      "baselineSha": "2c3c39fddb37df9ee1168c279259aebb7cf484651a7e978ce9baaaf24d142a60",
+      "patchedSha": "f4558cb17bba08363a31bfc1f03062b621b9fbba13b4164a3ea99b4147faae70"
+    }
+  ]
+}

@@ -40,6 +40,12 @@ export interface GroupSnapshot<Data> {
 export interface GroupUpdate<Data> {
   /** Complete root sequence; only its Node references and referenced group members render. */
   readonly entries?: readonly RenderEntry[]
+  /**
+   * Root references appended after every entry of the previous root; only
+   * valid with the apply form. The store extends its root index in place
+   * instead of re-deriving references from the complete sequence.
+   */
+  readonly appendedEntries?: readonly RenderEntry[]
   readonly groups:
     | { readonly kind: 'replace'; readonly snapshots: readonly GroupSnapshot<Data>[] }
     | {
@@ -82,6 +88,12 @@ export type ConversationGroupInput<Node> = GroupInputNodes<Node> & (
     readonly changedTurns: readonly number[]
     /** Turns whose visible keys or immediate neighbours changed, including removal and cross-Turn moves. */
     readonly changedTurnOrders: readonly number[]
+    /**
+     * Keys this batch added after every existing target-order key, or undefined
+     * when the batch may have inserted, moved, or hidden keys. Definitions may
+     * extend tail state from them without rescanning the order.
+     */
+    readonly appendedKeys?: readonly NodeKey[]
   }
 )
 

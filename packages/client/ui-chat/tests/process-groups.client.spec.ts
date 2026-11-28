@@ -318,6 +318,70 @@ describe('Definition-owned Chat process groups', () => {
     expect(source.getSnapshot()?.members.map(member => member.key)).toEqual(['earlier', 'a', 'b', 'c', 'later'])
   })
 
+  it('extends an existing tail group through the append fast path', () => {
+    const h = harness([tool('b', 4), tool('c', 6)])
+    const first = h.store.entries[0]!
+    if (first.kind !== 'group') throw new Error('expected group')
+    const source = h.store.groupSource(first.key)
+    const roots = h.store.entries
+    h.builder.apply({ upserts: [tool('d', 8)], timeline })
+    const input = h.builder.groupInput()
+    const readPosition = vi.fn(input.readPosition)
+    h.state.accept({ ...input, readPosition })
+    const update = h.state.output()
+    if (update === null) throw new Error('expected extended group member')
+    // The fast path extends the cached root by the appended key's references, so
+    // no historical key is repositioned and the root array keeps its identity.
+    expect(update.appendedEntries).toEqual([])
+    expect(readPosition.mock.calls.map(([key]) => key)).not.toContain('b')
+    expect(update.entries).toBe(roots)
+    h.store.prepareAndInstall(update, input.readNode)
+    h.builder.publish()
+    h.store.publish()
+    expect(h.store.entries).toBe(roots)
+    expect(h.store.groupSource(first.key)).toBe(source)
+    expect(source.getSnapshot()?.members.map(member => member.key)).toEqual(['b', 'c', 'd'])
+  })
+
+  it('publishes an appended root entry that opens no group', () => {
+    // A Session-level Node appends a root entry without touching any Turn's
+    // grouping, so the fast path has nothing to upsert; the new root entry must
+    // still reach the store instead of stalling behind the cached root.
+    const h = harness([])
+    expect(h.store.entries).toEqual([])
+    h.builder.apply({ upserts: [separator(4, false)], timeline })
+    const input = h.builder.groupInput()
+    h.state.accept(input)
+    const update = h.state.output()
+    if (update === null) throw new Error('expected the appended root entry')
+    expect(update.appendedEntries?.map(entry => entry.kind)).toEqual(['node'])
+    expect(update.groups).toEqual({ kind: 'apply', upserts: [], removes: [] })
+    h.store.prepareAndInstall(update, input.readNode)
+    h.builder.publish()
+    h.store.publish()
+    expect(h.store.entries.map(entry => entry.kind === 'node' ? entry.key : 'group')).toEqual([separator(4, false).key])
+  })
+
+  it('opens a new group in an appended Turn key through the append fast path', () => {
+    const h = harness([tool('b', 4), separator(6, true)])
+    const roots = h.store.entries
+    h.builder.apply({ upserts: [tool('live', 8, 'read')], timeline })
+    const input = h.builder.groupInput()
+    const readPosition = vi.fn(input.readPosition)
+    h.state.accept({ ...input, readPosition })
+    const update = h.state.output()
+    if (update === null) throw new Error('expected appended group')
+    expect(update.appendedEntries?.map(entry => entry.kind)).toEqual(['group'])
+    expect(readPosition.mock.calls.map(([key]) => key)).not.toContain('b')
+    h.store.prepareAndInstall(update, input.readNode)
+    h.builder.publish()
+    h.store.publish()
+    expect(h.store.entries).toEqual([...roots, ...update.appendedEntries!])
+    const appended = h.store.entries.at(-1)!
+    if (appended.kind !== 'group') throw new Error('expected appended group')
+    expect(h.store.groupSource(appended.key).getSnapshot()?.members.map(member => member.key)).toEqual(['live'])
+  })
+
   it.each(['reply', 'steering'] as const)('keeps a %s boundary between newly loaded work and an existing group', (boundary) => {
     const h = harness([tool('retained', 4)])
     const first = h.store.entries[0]!
