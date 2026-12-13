@@ -1,7 +1,7 @@
 // An enclosing `[data-conversation-scroll]` owns scrolling when present;
 // otherwise this view owns it. Each row subscribes to one stable node key.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type {
   NodeKey, RenderEntry,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -20,6 +20,8 @@ import { ChatAside } from './ChatAside.tsx'
 import { mergeTurnRailItems } from './turn-rail-items.ts'
 import { useTextInteraction } from './text-interaction.ts'
 import { useChatScroll } from './use-chat-scroll.ts'
+import { chatRenderKey } from './render-entry.ts'
+import { sliceWindow, useMountWindow } from './use-mount-window.ts'
 import { fileMediaUrl, resolveWorkspacePath, sessionFileAddress } from '@deepseek-ai/dsh-util-workspace-path'
 import { selectSessionDirectory } from '@deepseek-ai/dsh-api-session-controller/client/directories'
 import css from './ChatView.module.css'
@@ -84,6 +86,42 @@ export function ChatView({
   const groupedEntries = useConversation(snapshot => snapshot.views.grouped('chat')?.entries)
   const entries = useMemo<readonly RenderEntry[]>(() => groupedEntries
     ?? order.map(key => ({ kind: 'node', key: key as NodeKey })), [groupedEntries, order])
+  // History paging prepends rows above the previous head; shifting the window
+  // by their count keeps the mounted row set unchanged instead of mounting
+  // every loaded page. A replaced head the shift cannot find keeps the window.
+  const headKey = entries.length === 0 ? null : chatRenderKey(entries[0] as RenderEntry)
+  const headKeyRef = useRef<string | null>(null)
+  let prependShift = 0
+  const previousHeadKey = headKeyRef.current
+  if (previousHeadKey !== null && headKey !== null && headKey !== previousHeadKey) {
+    const shift = entries.findIndex(entry => chatRenderKey(entry) === previousHeadKey)
+    if (shift > 0) prependShift = shift
+  }
+  headKeyRef.current = headKey
+  // Rows outside the mount window stay unmounted; the window keeps the tail
+  // mounted for live output and widens toward the head as the reader scrolls.
+  const { window: mountWindow, widenHead, ensureMounted, heights } = useMountWindow(entries.length, prependShift)
+  const flow = useMemo(() => sliceWindow(entries, mountWindow, chatRenderKey), [entries, mountWindow])
+  const headSpacerHeight = useMemo(
+    () => mountWindow.start === 0 ? 0 : heights.total(flow.headKeys),
+    [mountWindow.start, heights, flow.headKeys],
+  )
+  const headSpacerRef = useRef<HTMLDivElement>(null)
+  const headSpacerHeightRef = useRef(headSpacerHeight)
+  headSpacerHeightRef.current = headSpacerHeight
+  const headSpacerRoomy = headSpacerHeight > 0
+  // Reaching the head spacer means the reader scrolled past the mounted head;
+  // widening moves rows into the window while the spacer hands their height back.
+  useEffect(() => {
+    if (!headSpacerRoomy) return
+    const sentinel = headSpacerRef.current
+    if (sentinel === null || typeof IntersectionObserver !== 'function') return
+    const observer = new IntersectionObserver((observed) => {
+      if (observed.some(entry => entry.isIntersecting)) widenHead()
+    }, { rootMargin: '25% 0%' })
+    observer.observe(sentinel)
+    return () => { observer.disconnect() }
+  }, [widenHead, headSpacerRoomy])
   const nodeStore = useChat(s => s.nodes)
   // A folded Conversation withholds inherited history: the Chat requests no older pages and shows no history control.
   const inheritedFolded = useConversation(snapshot => snapshot.inheritedHistoryFolded === true)
@@ -240,6 +278,48 @@ export function ChatView({
   const interactionIds = useInteractionIds(ids => ids)
   const textInteraction = useTextInteraction(scroll.columnRef, interactionSurfaceRef, dispatchInteraction, interactionIds)
   const flowContext = useMemo<ChatFlowHookContext>(() => ({ motion: scroll.motion }), [scroll.motion])
+  // Record mounted row heights so unmounted head rows keep their scroll room
+  // estimated. Every row root carries data-chat-anchor-key, so matching those
+  // elements in order stays correct regardless of status blocks rendered ahead.
+  useLayoutEffect(() => {
+    const column = scroll.columnRef.current
+    if (column === null) return
+    const rows = Array.from(column.children).filter(
+      element => element instanceof HTMLElement && element.dataset.chatAnchorKey !== undefined,
+    )
+    for (let index = 0; index < flow.rows.length; index++) {
+      const element = rows[index] as HTMLElement | undefined
+      if (element !== undefined) heights.record(chatRenderKey(flow.rows[index] as RenderEntry), element.offsetHeight)
+    }
+  })
+  // Rail jumps to an earlier Turn must find that Turn's anchor mounted before
+  // the viewport can align to it. The anchor resolves against the grouped
+  // entries, whose node references carry the same keys in grouped and flat
+  // modes; when the row sits outside the mount window, widen first and issue
+  // the navigation from the widened commit.
+  const pendingAnchorRef = useRef<typeof railItems[number] | null>(null)
+  const navigateToTurn = useCallback((item: typeof railItems[number]) => {
+    if (item.anchor.kind === 'loaded') {
+      const anchorKey = item.anchor.key
+      const index = entries.findIndex(entry => entry.kind === 'node' && entry.key === anchorKey)
+      if (index >= 0 && (index < mountWindow.start || index >= mountWindow.end)) {
+        pendingAnchorRef.current = item
+        ensureMounted(index)
+        return
+      }
+    }
+    pendingAnchorRef.current = null
+    scroll.navigateToTurn(item)
+  }, [entries, mountWindow, ensureMounted, scroll.navigateToTurn])
+  useLayoutEffect(() => {
+    const pending = pendingAnchorRef.current
+    if (pending === null || pending.anchor.kind !== 'loaded') return
+    const anchorKey = pending.anchor.key
+    const index = entries.findIndex(entry => entry.kind === 'node' && entry.key === anchorKey)
+    if (index < 0 || index < mountWindow.start || index >= mountWindow.end) return
+    pendingAnchorRef.current = null
+    scroll.navigateToTurn(pending)
+  })
 
   return (
     <div className={css.frame}>
@@ -248,7 +328,7 @@ export function ChatView({
           items={railItems}
           activeTurn={scroll.activeTurn}
           busyTurn={scroll.busyTurn}
-          onNavigate={scroll.navigateToTurn}
+          onNavigate={navigateToTurn}
           onHiddenBlur={focusTranscript}
           t={t}
         />
@@ -287,6 +367,10 @@ export function ChatView({
                 </button>
               </div>
             )}
+            {/* Unmounted head rows keep their measured height here; the reader
+                reaching this room widens the mount window upward. */}
+            <div ref={headSpacerRef} className={css.turnSpacer}
+              data-chat-head-spacer aria-hidden="true" style={{ height: headSpacerHeight }} />
             <MarkdownDelegateProvider
               getTriggerProps={getMarkdownTriggerProps}
               openFile={requestOpenFile}
@@ -295,7 +379,7 @@ export function ChatView({
               renderCode={renderCode}
             >
               {renderSlot('conversation.chat.flow', {
-                entries, pendingInputs, lastInputTurn, deferCollapse,
+                entries: flow.rows, pendingInputs, lastInputTurn, deferCollapse,
                 cwd, openFile: requestOpenFile, inspectCall, inspectRequest, forkAt, loadImage,
               }, { hookContext: flowContext })}
             </MarkdownDelegateProvider>
