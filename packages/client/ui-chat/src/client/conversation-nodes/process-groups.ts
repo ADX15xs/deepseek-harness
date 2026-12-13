@@ -13,6 +13,8 @@ import { processActivity } from './process-activity.ts'
 
 type ProcessInput = ConversationGroupInput<ChatConversationViewNode>
 
+const EMPTY_KEYS: readonly NodeKey[] = []
+
 function turnOf(node: ChatNode): number | undefined {
   const location = node.location
   return location.kind === 'turn' || location.kind === 'step' ? location.turn.turn : undefined
@@ -84,6 +86,8 @@ class TurnGroups {
   private groups = new Map<GroupKey, ProcessGroup>()
   private membership = new Map<NodeKey, GroupKey>()
   private roots = new Map<NodeKey, readonly RenderEntry[]>()
+  private pendingTail: NodeReference[] = []
+  private tailKey: NodeKey | undefined
 
   constructor(readonly turn: number) {}
 
@@ -121,14 +125,61 @@ class TurnGroups {
     const roots = new Map<NodeKey, readonly RenderEntry[]>()
     const groups = new Map<GroupKey, ProcessGroup>()
     const membership = new Map<NodeKey, GroupKey>()
-    let pending: NodeReference[] = []
+    const upserts = this.walk(input, added, roots, groups, membership, input.readTurn(this.turn))
+    const removes = [...this.groups.keys()].filter(key => !groups.has(key))
+    this.groups = groups
+    this.membership = membership
+    this.roots = roots
+    return { upserts, removes }
+  }
+
+  /**
+   * Extend the Turn's grouping from keys appended after the last grouped key.
+   * @param input - projected Node changes with position readers.
+   * @param keys - keys appended after the Turn's previously grouped keys.
+   * @param added - keys that became visible in this batch.
+   * @returns group upserts produced by the appended keys, or undefined when the
+   * previous grouping cannot continue; the caller then rebuilds the Turn.
+   */
+  appendKeys(
+    input: ProcessInput, keys: readonly NodeKey[], appended: readonly NodeKey[],
+    added: ReadonlySet<NodeKey>,
+  ): GroupSnapshot<ProcessGroupData>[] | undefined {
+    if (appended.length === 0) return undefined
+    const start = keys.length - appended.length
+    if (this.tailKey !== undefined) {
+      const position = readPosition(input, this.tailKey)
+      if (position.next !== keys[start]) return undefined
+      // A first-grouped Turn without a tail key still owns the earlier keys.
+    } else if (start > 0) return undefined
+    return this.walk(input, added, this.roots, this.groups, this.membership, keys, start)
+  }
+
+  /**
+   * Segment one contiguous key run into groups, writing roots, membership, and
+   * group identity in place. A run ending with an unclosed member run keeps it
+   * as the Turn's pending tail so a later append extends the same group.
+   */
+  private walk(
+    input: ProcessInput, added: ReadonlySet<NodeKey>,
+    roots: Map<NodeKey, readonly RenderEntry[]>, groups: Map<GroupKey, ProcessGroup>,
+    membership: Map<NodeKey, GroupKey>, keys: readonly NodeKey[], start = 0,
+  ): GroupSnapshot<ProcessGroupData>[] {
+    let pending: NodeReference[] = start > 0 ? [...this.pendingTail] : []
     const upserts: GroupSnapshot<ProcessGroupData>[] = []
+    // Re-emitting an extended tail group replaces that group's entry; an
+    // assistant-step head keeps its group entry beside its own response row.
     const emit = (key: NodeKey, entry: RenderEntry): void => {
-      roots.set(key, [...roots.get(key) ?? [], entry])
+      const installed = roots.get(key) ?? []
+      const part = 'groupPart' in entry ? entry.groupPart ?? null : null
+      const next = installed.filter(item =>
+        item.kind !== entry.kind || item.key !== entry.key
+        || ('groupPart' in item ? item.groupPart ?? null : null) !== part)
+      roots.set(key, [...next, entry])
     }
-    const flush = (closed: boolean): void => {
+    const flush = (closed: boolean): readonly NodeReference[] | undefined => {
       const first = pending[0]
-      if (first === undefined) return
+      if (first === undefined) return undefined
       const retained = this.extendedGroup(pending, added)
       const key = retained?.key ?? brandString<GroupKey>(JSON.stringify(['process', first.key, first.groupPart ?? null]))
       const previous = this.groups.get(key)
@@ -140,11 +191,14 @@ class TurnGroups {
       emit(first.key, { kind: 'group', key: group.key })
       for (const member of pending) membership.set(member.key, group.key)
       if (group.snapshot !== before) upserts.push(group.snapshot)
+      const flushed = pending
       pending = []
+      return flushed
     }
     let previous: NodeKey | undefined
     let followed = false
-    for (const key of input.readTurn(this.turn)) {
+    for (let index = start; index < keys.length; index++) {
+      const key = keys[index] as NodeKey
       const position = readPosition(input, key)
       if (previous !== undefined && position.previous !== previous) flush(true)
       previous = key
@@ -162,12 +216,11 @@ class TurnGroups {
         }
       } else pending.push({ kind: 'node', key })
     }
-    flush(followed)
-    const removes = [...this.groups.keys()].filter(key => !groups.has(key))
-    this.groups = groups
-    this.membership = membership
-    this.roots = roots
-    return { upserts, removes }
+    const final = flush(followed)
+    // An unclosed final run stays reachable so a later append extends its group.
+    this.pendingTail = followed || final === undefined ? [] : [...final]
+    this.tailKey = keys[keys.length - 1]
+    return upserts
   }
 
   private extendedGroup(members: readonly NodeReference[], added: ReadonlySet<NodeKey>): ProcessGroup | undefined {
@@ -201,6 +254,8 @@ export class ProcessState {
   private turns = new Map<number, TurnGroups>()
   private order: readonly NodeKey[] = []
   private pending: GroupUpdate<ProcessGroupData> | null = null
+  /** Entry references matching the current root order; valid until the order reorders or a Turn rebuilds. */
+  private entriesCache: readonly RenderEntry[] | undefined
 
   /**
    * Consume one synchronous Builder input without retaining its readers.
@@ -220,8 +275,9 @@ export class ProcessState {
       }
       this.turns = turns
       this.order = input.order
+      this.entriesCache = this.rootEntries(input)
       this.pending = {
-        entries: this.rootEntries(input),
+        entries: this.entriesCache,
         groups: { kind: 'replace', snapshots: [...turns.values()].flatMap(turn => turn.snapshots()) },
       }
       return
@@ -254,23 +310,70 @@ export class ProcessState {
 
     const upserts: GroupSnapshot<ProcessGroupData>[] = []
     const removes: GroupKey[] = []
+    const appendedKeys = input.appendedKeys === undefined ? EMPTY_KEYS : input.appendedKeys
+    const byTurn = new Map<number, NodeKey[]>()
+    for (const key of appendedKeys) {
+      const turn = readPosition(input, key).turn
+      if (turn === undefined) continue
+      const keys = byTurn.get(turn)
+      if (keys === undefined) byTurn.set(turn, [key])
+      else keys.push(key)
+    }
+    let rebuilt = false
     for (const turn of regroup) {
       const groups = this.turns.get(turn) ?? new TurnGroups(turn)
-      const update = groups.rebuild(input, added)
+      const keys = input.readTurn(turn)
+      const tailKeys = byTurn.get(turn)
+      const appended = tailKeys !== undefined && tailKeys.length > 0
+        ? groups.appendKeys(input, keys, tailKeys, added)
+        : undefined
+      if (appended === undefined) rebuilt = true
+      const update = appended !== undefined
+        ? { upserts: appended, removes: [] as GroupKey[] }
+        : groups.rebuild(input, added)
       upserts.push(...update.upserts)
       removes.push(...update.removes)
-      if (input.readTurn(turn).length === 0) this.turns.delete(turn)
+      if (keys.length === 0) this.turns.delete(turn)
       else this.turns.set(turn, groups)
     }
     for (const [turn, keys] of changed) {
       if (!regroup.has(turn)) upserts.push(...this.turns.get(turn)?.refresh(input, keys) ?? [])
     }
-    const reordered = input.order !== this.order || regroup.size > 0
+    // Vouched pure append: every regrouped Turn continued its grouping from the
+    // keys already installed, so the cached root references stay valid and only
+    // the appended keys contribute entries. A Turn whose grouping could not
+    // continue sets `rebuilt`, which still re-derives the root from the order.
+    const pureAppend = appendedKeys.length > 0 && !rebuilt
+    const reordered = pureAppend ? false : input.order !== this.order || regroup.size > 0
     this.order = input.order
     const installed = new Set(upserts.map(group => group.key))
-    this.pending = reordered || upserts.length > 0 || removes.length > 0
+    const refreshed = rebuilt || reordered
+    let entries: readonly RenderEntry[] | undefined
+    let appendedEntries: readonly RenderEntry[] | undefined
+    if (!refreshed && appendedKeys.length > 0 && this.entriesCache !== undefined) {
+      // Pure append: extend the cached root by each appended key's references.
+      appendedEntries = appendedKeys.flatMap((key): readonly RenderEntry[] => {
+        const turn = readPosition(input, key).turn
+        if (turn === undefined) return [{ kind: 'node', key }]
+        return this.turns.get(turn)?.references(key) ?? []
+      })
+      // An appended key that joins an existing group contributes no entry, so the
+      // cached root itself stays the answer and its identity survives the append.
+      entries = appendedEntries.length === 0 ? this.entriesCache : [...this.entriesCache, ...appendedEntries]
+    } else if (refreshed || appendedKeys.length > 0) {
+      entries = this.rootEntries(input)
+    }
+    // The cache is what the store holds, so it advances only together with a
+    // published root; an unpublished cache would extend a root the store never
+    // received. A root that keeps its identity needs no publication.
+    const rootChanged = entries !== undefined && entries !== this.entriesCache
+    if (rootChanged) this.entriesCache = entries
+    this.pending = reordered || rootChanged || upserts.length > 0 || removes.length > 0
       ? {
-        ...reordered ? { entries: this.rootEntries(input) } : {},
+        ...entries !== undefined
+          // The store only extends from a vouched pure append; other paths replace.
+          ? appendedEntries !== undefined ? { entries, appendedEntries } : { entries }
+          : {},
         groups: { kind: 'apply', upserts, removes: removes.filter(key => !installed.has(key)) },
       }
       : null

@@ -37,6 +37,8 @@ interface InternalContext {
   matches: ConversationMatch[]
   state: unknown
   revision: number
+  /** Matches already folded into State; location-agnostic replays skip while it equals matches.length. */
+  foldedMatches: number
   readonly current: Map<string, ConversationViewNode | null>
   readonly locationData: Record<ConversationLocationDataScope, ConversationLocationData | null>
   dependencies: Map<string, Dependency>
@@ -290,6 +292,7 @@ export class ConversationNodeAssembler implements ConversationViewSnapshotStore 
         publication = 'immediate'
       }
       this.replayContexts(this.refreshMatchLocations(changed))
+      this.restructureTurns()
       if (changed.size > 0) publication = 'immediate'
     } else {
       this.locationIndex.appendNonBoundary(event)
@@ -644,6 +647,7 @@ export class ConversationNodeAssembler implements ConversationViewSnapshotStore 
       matches: [],
       state: undefined,
       revision: 0,
+      foldedMatches: 0,
       current: new Map(),
       locationData: emptyLocationData(),
       dependencies: new Map(),
@@ -689,6 +693,7 @@ export class ConversationNodeAssembler implements ConversationViewSnapshotStore 
       const typed = contextSnapshot(context) as ConversationNodeContext & { readonly state: unknown }
       context.state = requireState(definition, 'update', definition.update(typed, match))
       context.revision++
+      context.foldedMatches = context.matches.length
       this.revised.add(context)
     }
     this.markDirty(context)
@@ -731,6 +736,7 @@ export class ConversationNodeAssembler implements ConversationViewSnapshotStore 
     for (const context of ordered) {
       if (context.start === undefined) {
         context.state = undefined
+        context.foldedMatches = 0
         this.replaceDependencies(context, new Map())
         context.revision++
         this.revised.add(context)
@@ -770,6 +776,11 @@ export class ConversationNodeAssembler implements ConversationViewSnapshotStore 
     if (context.matches[0] !== start) {
       throw new Error(`conversation Context ${context.key} received an update before its start Match`)
     }
+    // A location-agnostic State is a pure fold over Match events: keep it while
+    // every Match is already folded and only locations moved.
+    if (context.definition.locationAgnosticUpdate === true
+      && context.state !== undefined
+      && context.foldedMatches === context.matches.length) return
     const dependencies = new Map<string, Dependency>()
     const reader = this.readerFor(start.event.seq, dependencies)
     context.state = undefined
@@ -790,6 +801,7 @@ export class ConversationNodeAssembler implements ConversationViewSnapshotStore 
       )
     }
     context.revision++
+    context.foldedMatches = context.matches.length
     this.revised.add(context)
     this.markDirty(context)
   }
@@ -947,6 +959,19 @@ export class ConversationNodeAssembler implements ConversationViewSnapshotStore 
     return replayed
   }
 
+  /**
+   * Rebuild Contexts anchored at a Turn whose Step list advanced in place.
+   * Their Locations already report the new Steps, so no replay is needed; marking them dirty
+   * re-runs their Definitions' node builders against the retained Turn.
+   */
+  private restructureTurns(): void {
+    for (const turn of this.locationIndex.takeRestructuredTurns()) {
+      for (const seq of this.locationIndex.turnScopedSeqs(turn)) {
+        for (const context of this.contextsBySeq.get(seq) ?? []) this.markDirty(context)
+      }
+    }
+  }
+
   private refreshMatchLocations(changedSeqs: ReadonlySet<number>): Set<InternalContext> {
     const affected = new Set<InternalContext>()
     if (changedSeqs.size === 0) return affected
@@ -954,6 +979,22 @@ export class ConversationNodeAssembler implements ConversationViewSnapshotStore 
       for (const context of this.contextsBySeq.get(seq) ?? []) affected.add(context)
     }
     for (const context of affected) {
+      if (context.definition.locationAgnosticUpdate === true) {
+        // Updates read only Match events, so retained Match locations stay valid; refresh the
+        // start Match alone because node builders read the start's Location directly. The
+        // refreshed reference must also replace the start inside the Matches array, or
+        // refreshStarts would find the stale Match and roll the start Location back.
+        const start = context.start
+        if (start !== undefined && changedSeqs.has(start.event.seq)) {
+          const refreshed: ConversationStartMatch = {
+            ...start,
+            location: this.locationIndex.locationOf(start.event),
+          }
+          context.start = refreshed
+          context.matches = context.matches.map((match): ConversationMatch => (match === start ? refreshed : match))
+        }
+        continue
+      }
       let start = context.start
       const matches = context.matches.map((match): ConversationMatch => {
         if (!changedSeqs.has(match.event.seq)) return match
