@@ -561,4 +561,28 @@ describe('Definition-owned Chat process groups', () => {
     expect(h.commit()?.entries).toBeUndefined()
     expect(source.getSnapshot()?.data.closed).toBe(true)
   })
+
+  it('publishes appended keys for a pure tail append and keeps the root identity', () => {
+    const h = harness([tool('a', 2)])
+    const rootBefore = h.store.entries
+    h.builder.apply({ upserts: [tool('b', 4)], timeline })
+    const appended = h.builder.groupInput()
+    if (appended.kind !== 'apply') throw new Error('expected apply input')
+    expect(appended.appendedKeys).toEqual(['b'] as never)
+    const update = h.commit()
+    // The appended tool joins the open group, contributing no new root entry, so the
+    // store extends the root by nothing and keeps the published array identity.
+    expect(update?.appendedEntries).toEqual([])
+    expect(h.store.entries).toBe(rootBefore)
+  })
+
+  it('re-sorts instead of appending when a new visible row lands before the tail', () => {
+    const h = harness([tool('a', 2), tool('b', 4)])
+    h.builder.apply({ upserts: [tool('early', 1)], timeline })
+    const input = h.builder.groupInput()
+    if (input.kind !== 'apply') throw new Error('expected apply input')
+    expect(input.appendedKeys).toBeUndefined()
+    h.commit()
+    expect(h.builder.groupInput().order).toEqual(['early', 'a', 'b'])
+  })
 })
