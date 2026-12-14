@@ -101,9 +101,13 @@ if ($currentCheck.Ok) {
 }
 Write-Host '   installed archive is stock; proceeding'
 
+# The running host keeps app.asar open, so the swap below would fail on a locked
+# file. Stop with a clear message instead of failing mid-swap. A host that is
+# running but has not yet loaded the bundle can still block the rename, so treat
+# every live process as a blocker.
 $running = Get-Process -Name 'DeepSeek Harness' -ErrorAction SilentlyContinue
 if ($running) {
-  throw "DeepSeek Harness is still running (PID $($running.Id -join ', ')). Close it completely, then rerun."
+  throw "DeepSeek Harness is still running (PID $($running.Id -join ', ')). Close it completely, including the tray icon, then rerun. Verify with: Get-Process -Name 'DeepSeek Harness' -ErrorAction SilentlyContinue"
 }
 
 Write-Host '2. Backing up'
