@@ -57,7 +57,7 @@ export async function apply(ctx: Context): Promise<void> {
     platform: process.platform,
     ssh: launchedThroughSsh(launchEnvironmentOf(ctx)),
     env: process.env,
-    linuxChooser: hasLinuxChooserBinary(process.env.PATH, canExecute),
+    linuxChooser: process.platform === 'linux' ? hasLinuxChooserBinary(process.env.PATH, canExecute) : false,
   })
 
   // The advertisement is a structured index-injection row: it travels with

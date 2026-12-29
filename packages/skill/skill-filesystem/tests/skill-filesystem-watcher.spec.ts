@@ -19,6 +19,13 @@ interface FakeWatchFileControl {
   listener(current: Stats, previous: Stats): void
 }
 
+interface FakeNativeWatchControl {
+  path: string
+  listener(eventType: string, filename: string | Buffer | null): void
+  closeCalls: number
+  emitter: EventEmitter & { close(): void }
+}
+
 interface FakeStatGate {
   started: PromiseWithResolvers<undefined>
   release: PromiseWithResolvers<undefined>
@@ -30,6 +37,7 @@ const watcherHarness = vi.hoisted(() => ({
   closeErrors: 0,
   deferredReady: 0,
   watchFiles: [] as FakeWatchFileControl[],
+  nativeWatches: [] as FakeNativeWatchControl[],
   statGates: [] as FakeStatGate[],
 }))
 
@@ -37,6 +45,17 @@ vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>()
   return {
     ...actual,
+    watch(path: string, _options: unknown, listener: FakeNativeWatchControl['listener']) {
+      const emitter = new EventEmitter() as EventEmitter & { close(): void }
+      const control: FakeNativeWatchControl = { path, listener, closeCalls: 0, emitter }
+      emitter.close = () => {
+        control.closeCalls += 1
+        const index = watcherHarness.nativeWatches.indexOf(control)
+        if (index !== -1) watcherHarness.nativeWatches.splice(index, 1)
+      }
+      watcherHarness.nativeWatches.push(control)
+      return emitter
+    },
     watchFile(path: string, _options: unknown, listener: FakeWatchFileControl['listener']) {
       watcherHarness.watchFiles.push({ path, listener })
     },
@@ -119,6 +138,7 @@ beforeEach(() => {
   watcherHarness.closeErrors = 0
   watcherHarness.deferredReady = 0
   watcherHarness.watchFiles.length = 0
+  watcherHarness.nativeWatches.length = 0
   watcherHarness.statGates.length = 0
 })
 
@@ -181,16 +201,36 @@ describe('skill-filesystem watcher failures', () => {
       watchPollIntervalMs: 10,
     })
     expect(await ctx.skills.snapshot()).toEqual({ skills: [], complete: true })
-    expect(watcherHarness.watchFiles).toHaveLength(2)
+    expect(watcherHarness.watchFiles).toHaveLength(0)
+    expect(watcherHarness.nativeWatches).toHaveLength(2)
     let invalidations = 0
     ctx.on('skills/change', () => { invalidations += 1 })
 
-    for (const control of watcherHarness.watchFiles) {
-      control.listener({} as Stats, {} as Stats)
+    for (const control of watcherHarness.nativeWatches) {
+      control.listener('change', 'unrelated-file')
+      control.listener('rename', '.dsh')
     }
     await settle()
 
     expect(invalidations).toBe(0)
+    expect(watcherHarness.nativeWatches).toHaveLength(2)
+    await fiber.dispose()
+    expect(watcherHarness.nativeWatches).toHaveLength(0)
+  })
+
+  it('uses stat polling for missing roots when watchUsePolling is enabled', async () => {
+    const home = await tempDir('skill-watch-missing-polling')
+    const ctx = new Context()
+    await ctx.plugin(SkillRegistry)
+    const fiber = await ctx.plugin(SkillFileSystem, {
+      dshHome: join(home, '.dsh'),
+      agentsHome: join(home, '.agents'),
+      watch: true,
+      watchUsePolling: true,
+      watchPollIntervalMs: 10,
+    })
+    expect(await ctx.skills.snapshot()).toEqual({ skills: [], complete: true })
+    expect(watcherHarness.nativeWatches).toHaveLength(0)
     expect(watcherHarness.watchFiles).toHaveLength(2)
     await fiber.dispose()
   })
@@ -311,7 +351,7 @@ describe('skill-filesystem watcher failures', () => {
     original.emitter.emit('unlinkDir', original.path)
     await vi.waitFor(() => { expect(original.closeCalls).toBeGreaterThan(0) })
     await vi.waitFor(() => {
-      expect(watcherHarness.watchFiles.some(control => control.path === original.path)).toBe(true)
+      expect(watcherHarness.nativeWatches.some(control => control.path === join(home, '.dsh'))).toBe(true)
     })
 
     await fiber.dispose()
@@ -340,10 +380,10 @@ describe('skill-filesystem watcher failures', () => {
     await settle()
     expect(await ctx.skills.snapshot()).toEqual({ skills: [], complete: true })
 
-    const missingRoot = watcherHarness.watchFiles.find(control => control.path === original.path)
-    expect(missingRoot).toBeDefined()
+    const missingParent = watcherHarness.nativeWatches.find(control => control.path === join(home, '.dsh'))
+    expect(missingParent).toBeDefined()
     await writeSkill(root, 'recreated-skill')
-    missingRoot!.listener({} as Stats, {} as Stats)
+    missingParent!.listener('rename', 'skills')
     await vi.waitFor(() => { expect(watcherHarness.watchers).toHaveLength(2) })
     await settle()
 

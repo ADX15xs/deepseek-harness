@@ -549,4 +549,20 @@ describe('local request-image cache', () => {
     expect(calls).toBe(2)
   })
 
+  it('serves a cached request image without re-reading the original attachment', async () => {
+    const attachments = await store()
+    const attachment = await attachments.saveImage({
+      data: await image(1024, 512), mediaType: 'image/png', name: 'cached.png',
+    })
+    const readSpy = vi.spyOn(attachments, 'readImage')
+    const policy = { width: 512, height: 256, maxImageBytes: 1024 * 1024, imageTargetBytes: 1024 * 1024 }
+
+    const first = await attachments.readImageRequest(attachment, policy)
+    expect(readSpy).toHaveBeenCalledTimes(1)
+
+    const second = await attachments.readImageRequest(attachment, policy)
+    expect(second).toEqual(first)
+    expect(readSpy).toHaveBeenCalledTimes(1)
+  })
+
 })

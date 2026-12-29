@@ -30,9 +30,9 @@ export async function serveWebDocument(request: Request, root: string): Promise<
   }
   const content = pathname === '/' || pathname === '/index.html'
     ? body.toString().replace('<head>', '<head>' + BOOT) : new Uint8Array(body)
-  return new Response(request.method === 'HEAD' ? null : content, {
-    headers: { 'content-type': MIME[extname(target)] ?? 'application/octet-stream' },
-  })
+  const headers: Record<string, string> = { 'content-type': MIME[extname(target)] ?? 'application/octet-stream' }
+  if (pathname.startsWith('/assets/')) headers['cache-control'] = 'public, max-age=31536000, immutable'
+  return new Response(request.method === 'HEAD' ? null : content, { headers })
 }
 
 /** Cookie store operations used to remove legacy Host authentication cookies. */
@@ -67,14 +67,11 @@ const WITHHELD_RESPONSE_HEADERS = [
   'transfer-encoding', 'connection', 'keep-alive', 'te', 'trailer', 'upgrade', 'proxy-authenticate', 'proxy-authorization',
 ]
 
-/** Host routes whose responses carry immutable cache headers keyed by a per-process revision. */
-const PLUGIN_BUNDLE_PATH = /^\/plugins\//u
-
 /**
  * Forward local application requests to its authenticated Host, preserving streaming and cancellation.
- * Plugin bundle responses lose their `cache-control` for `no-store`: the Host marks them immutable
- * under a revision that changes every launch, so Chromium's disk cache would only accumulate bundles
- * no later launch can reuse.
+ * Loopback requests send `accept-encoding: identity` to avoid compressing and decompressing local
+ * payloads. Host cache headers (including immutable plugin bundles keyed by deterministic artifact
+ * revisions) are relayed so Chromium's disk cache and V8 code cache can reuse unchanged bundles.
  * @param request - Request from the application origin.
  * @param host - Owned Host URL.
  * @param cookie - Desktop-private credential carried in the Cookie header for the owned Host.
@@ -90,10 +87,10 @@ export async function forwardWebRequest(request: Request, host: string, cookie: 
   const headers = new Headers(request.headers)
   for (const name of ['host', 'origin', 'cookie', 'sec-fetch-site']) headers.delete(name)
   headers.set('cookie', cookie)
+  headers.set('accept-encoding', 'identity')
   const init = { method: request.method, headers, body: request.body, signal: request.signal, duplex: 'half', redirect: 'manual' as const }
   const response = await fetch(target, init)
   const outgoing = new Headers(response.headers)
   for (const name of WITHHELD_RESPONSE_HEADERS) outgoing.delete(name)
-  if (PLUGIN_BUNDLE_PATH.test(source.pathname)) outgoing.set('cache-control', 'no-store')
   return new Response(response.body, { status: response.status, headers: outgoing })
 }

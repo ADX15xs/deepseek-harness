@@ -203,7 +203,11 @@ export class SessionProjectionCache extends Service {
     for (const [key, meta] of Object.entries(snapshot.meta)) {
       // A state registered without a persisted form has no row.
       if (meta.stateVersion === undefined) continue
-      rows[key] = { ver: meta.stateVersion, seq: meta.seq, val: structuredClone(snapshot.states[key]) }
+      rows[key] = { ver: meta.stateVersion, seq: meta.seq, val: snapshot.states[key] }
+    }
+    const detached = snapshotJsonValue(rows)
+    if (detached === undefined) {
+      throw new TypeError('projection checkpoint is not losslessly JSON-serializable (a unit state violates the plain-JSON contract)')
     }
     this.markClean(session)
     // Durability barrier: the checkpoint cut was taken above, so flushing
@@ -214,10 +218,10 @@ export class SessionProjectionCache extends Service {
     // already gone; persistence's own retirement drain covers that path and
     // any residual overreach is caught by the cold read's anchored floor.
     if (this.ctx.sessions.get(session.id) === session) await this.ctx.sessions.flush(session)
-    await this.put(
+    await this.putDetached(
       session.id,
       identityOf(session.header, session.inheritedEventCount),
-      rows,
+      detached as CheckpointRecord['rows'],
     )
   }
 
@@ -300,13 +304,9 @@ export class SessionProjectionCache extends Service {
     }
   }
 
-  /** Replace one session's stored record with its log identity and a detached snapshot of `rows`. */
-  private async put(id: SessionId, identity: CheckpointIdentity, rows: CheckpointRows): Promise<void> {
-    const detached = snapshotJsonValue(rows)
-    if (detached === undefined) {
-      throw new TypeError('projection checkpoint is not losslessly JSON-serializable (a unit state violates the plain-JSON contract)')
-    }
-    await this.requireTable().put(id, { identity, rows: detached as CheckpointRecord['rows'] })
+  /** Replace one session's stored record with its log identity and an already-detached snapshot of `rows`. */
+  private async putDetached(id: SessionId, identity: CheckpointIdentity, rows: CheckpointRecord['rows']): Promise<void> {
+    await this.requireTable().put(id, { identity, rows })
   }
 
   private requireTable(): KvTable<SessionId, CheckpointRecord> {

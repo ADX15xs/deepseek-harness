@@ -425,7 +425,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     const target = header.config
     const policy = resolveTargetPolicy(this.config, target)
     const meter = this.ctx.tokenMeter
-    let measurement = meter.measure(agent.session, header)
+    const initialTotalTokens = meter.measureTotalTokens(agent.session, header)
     const info = await this.ctx.llm.resolveModelInfo(target.provider, target.model, signal)
     assertNoActiveCompaction(agent.session, 'automatic pressure compaction')
     const targetKey = `${target.provider}/${target.model}`
@@ -441,6 +441,9 @@ export class BasicCompactionEngine extends CompactionEngine {
       info.context.contextWindow,
       reservedCompletionTokens(header, info.defaultMaxTokens),
     )
+    if (initialTotalTokens < spec.thresholdTokens) return null
+
+    const measurement = meter.measure(agent.session, header)
     if (measurement.totalTokens < spec.thresholdTokens) return null
 
     const range = selectCompactableRange(agent.session, measurement, spec.retainTokens, true)
@@ -467,12 +470,12 @@ export class BasicCompactionEngine extends CompactionEngine {
       },
       signal,
     )
-    measurement = meter.measure(agent.session, header)
-    if (measurement.totalTokens < spec.thresholdTokens) return result
+    const afterTotalTokens = meter.measureTotalTokens(agent.session, header)
+    if (afterTotalTokens < spec.thresholdTokens) return result
 
     throw /* plain-error: Both callers report any failure by its message; the model-switch caller supplies the code. */ new Error(
       'compaction still above threshold '
-      + `(${measurement.totalTokens} estimated tokens >= threshold ${spec.thresholdTokens})`,
+      + `(${afterTotalTokens} estimated tokens >= threshold ${spec.thresholdTokens})`,
     )
   }
 

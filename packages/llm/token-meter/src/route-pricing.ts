@@ -74,3 +74,52 @@ export function priceSurface(
   })
   return { nodes: publicNodes, surfaceTokens }
 }
+
+/**
+ * Compute only the route-priced total token count for a surface without allocating per-node records.
+ * @param nodes - the fold's current or snapshotted surface, in model-visible order.
+ * @param pricing - the routed model's image pricing, or undefined to keep the fixed heuristic.
+ * @param fileText - exact file handle projection used by the mounted LLM service.
+ * @returns sum of route prices across the surface.
+ */
+export function priceSurfaceTotal(
+  nodes: readonly MeterSurfaceNode[],
+  pricing: LlmImageRequestPricing | undefined,
+  fileText?: (ref: FileAttachmentRef) => string,
+): number {
+  const images = pricing === undefined ? [] : nodes.flatMap(node => node.images)
+  const hasFiles = fileText !== undefined && nodes.some(node => node.files.length > 0)
+  if ((pricing === undefined || images.length === 0) && !hasFiles) {
+    let surfaceTokens = 0
+    for (const node of nodes) surfaceTokens += node.heuristicTokens
+    return surfaceTokens
+  }
+  const prices = pricing === undefined ? [] : pricing.priceImages(images)
+  if (pricing !== undefined && prices.length !== images.length) {
+    throw new Error(
+      `token meter: route image pricing answered ${prices.length} prices for ${images.length} occurrences`,
+    )
+  }
+  let cursor = 0
+  let surfaceTokens = 0
+  for (const node of nodes) {
+    let tokens = node.heuristicTokens
+    if (fileText !== undefined && node.files.length > 0) {
+      tokens -= node.fileStructuralTokens
+      for (const file of node.files) {
+        tokens += estimateContent([{ type: 'text', text: fileText(file) }])
+      }
+    }
+    if (pricing !== undefined && node.images.length > 0) {
+      tokens -= node.imageStructuralTokens
+      for (let occurrence = 0; occurrence < node.images.length; occurrence += 1) {
+        // oxlint-disable-next-line typescript/no-non-null-assertion -- length equality is asserted above
+        const price = prices[cursor]!
+        cursor += 1
+        tokens += price.visualTokens + estimateContent([{ type: 'text', text: price.text }])
+      }
+    }
+    surfaceTokens += tokens
+  }
+  return surfaceTokens
+}

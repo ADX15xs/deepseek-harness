@@ -26,7 +26,34 @@ import {
 } from './search.ts'
 import { listWorkspaceEntries, workspaceEntriesSchema, type WorkspaceReadRequest } from './list-workspace-entries.ts'
 
+import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { ToolCallId } from '@deepseek-ai/dsh-llm'
+
 export type { FileSearchConfig } from './search.ts'
+
+/** Tools whose results do not modify workspace files, so they need not invalidate the `@file` index. */
+const READ_ONLY_FILE_SEARCH_TOOLS = new Set([
+  'read',
+  'read_image',
+  'grep',
+  'glob',
+  'lsp',
+  'web_search',
+  'web_fetch',
+  'todo_write',
+  'skill_load',
+  'session_search',
+  'session_read',
+  'ask_user',
+  'ask_user_question',
+  'list_agents',
+  'wait_agent',
+  'job_output',
+  'job_status',
+  'job_list',
+])
+
+const MAX_TRACKED_TOOL_CALLS = 512
 
 /** File-reference discovery configuration. */
 export interface Config {
@@ -54,6 +81,8 @@ export class LocalFileReferenceService extends FileReferenceService {
   private readonly config: FileSearchConfig
   /** Each agent's index, with the execution host and directory it is rooted at; `host` is undefined for the Harness host. */
   private readonly searches = new Map<Agent, { host: string | undefined; cwd: string; search: WorkspaceFileSearch }>()
+  /** In-flight tool call names per session, used to skip index invalidation for read-only tool results. */
+  private readonly toolCallNames = new Map<SessionId, Map<ToolCallId, string>>()
   private execHostRead: {
     readonly execHosts: ExecHostRegistry
     readonly run: ExecHostRunner<WorkspaceReadRequest, FileReferenceCandidate[]>
@@ -113,10 +142,28 @@ export class LocalFileReferenceService extends FileReferenceService {
     ctx.on('agent/disposed', ({ agent }) => {
       this.searches.get(agent)?.search.dispose()
       this.searches.delete(agent)
+      this.toolCallNames.delete(agent.id)
       disposePrompt(agent)
     })
     ctx.on('session/event', (session, event) => {
+      if (event.type === 'tool/call') {
+        let calls = this.toolCallNames.get(session.id)
+        if (calls === undefined) {
+          calls = new Map()
+          this.toolCallNames.set(session.id, calls)
+        } else if (calls.size >= MAX_TRACKED_TOOL_CALLS) {
+          const oldest = calls.keys().next().value
+          if (oldest !== undefined) calls.delete(oldest)
+        }
+        calls.set(event.data.callId, event.data.name)
+        return
+      }
       if (event.type !== 'tool/result') return
+      const calls = this.toolCallNames.get(session.id)
+      const callId = event.data.message?.toolCallId
+      const toolName = callId === undefined ? undefined : calls?.get(callId)
+      if (callId !== undefined) calls?.delete(callId)
+      if (toolName !== undefined && READ_ONLY_FILE_SEARCH_TOOLS.has(toolName)) return
       const agent = ctx.agents.get(session.id)
       if (agent !== undefined) this.searches.get(agent)?.search.invalidate()
     })
@@ -124,6 +171,7 @@ export class LocalFileReferenceService extends FileReferenceService {
       this.unloaded = true
       for (const { search } of this.searches.values()) search.dispose()
       this.searches.clear()
+      this.toolCallNames.clear()
       const promptFibers = [...this.promptFibers.values()]
       this.promptFibers.clear()
       // The disposed searches aborted their reads; each has stopped on its machine once it settles.

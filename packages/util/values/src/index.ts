@@ -203,38 +203,52 @@ export function deepEqualJson(a: unknown, b: unknown): boolean {
   return keys.every(key => key in right && deepEqualJson(left[key], right[key]))
 }
 
+const deeplyFrozenObjects = new WeakSet<object>()
+
 /**
  * Deep-freeze an object graph in place while leaving live AbortSignal objects mutable.
  * @param value - value to freeze.
  * @returns the same value after every reachable enumerable child is frozen.
  */
 export function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value
+  const root = value as object
+  if (deeplyFrozenObjects.has(root)) return value
   const seen = new WeakSet<object>()
-  const pending: (
-    | { kind: 'visit'; node: unknown }
-    | { kind: 'property'; source: Record<string, unknown>; key: string }
-  )[] = [{ kind: 'visit', node: value }]
+  const visited: object[] = []
+  const pending: object[] = [root]
+  let pure = true
   while (pending.length > 0) {
-    const task = pending.pop()
-    /* v8 ignore next -- the loop condition guarantees one pending task. */
-    if (task === undefined) continue
-    if (task.kind === 'property') {
-      pending.push({ kind: 'visit', node: task.source[task.key] })
+    const node = pending.pop()
+    /* v8 ignore next -- the loop condition guarantees one pending object. */
+    if (node === undefined) continue
+    if (node instanceof AbortSignal) {
+      pure = false
       continue
     }
-    const node = task.node
-    if (node === null || typeof node !== 'object') continue
-    if (node instanceof AbortSignal) continue
-    if (seen.has(node)) continue
+    if (deeplyFrozenObjects.has(node) || seen.has(node)) continue
     seen.add(node)
+    visited.push(node)
     Object.freeze(node)
+    if (Array.isArray(node)) {
+      for (let index = node.length - 1; index >= 0; index--) {
+        const child: unknown = node[index]
+        if (child !== null && typeof child === 'object') pending.push(child)
+      }
+      continue
+    }
+    const record = node as Record<string, unknown>
     const keys = Object.keys(node)
     for (let index = keys.length - 1; index >= 0; index--) {
       const key = keys[index]
       /* v8 ignore next -- the loop is bounded by the captured key count. */
       if (key === undefined) continue
-      pending.push({ kind: 'property', source: node as Record<string, unknown>, key })
+      const child = record[key]
+      if (child !== null && typeof child === 'object') pending.push(child)
     }
+  }
+  if (pure) {
+    for (const node of visited) deeplyFrozenObjects.add(node)
   }
   return value
 }

@@ -20,8 +20,11 @@ it('serves the Web entry and assets without starting or contacting a Host', asyn
   vi.stubGlobal('fetch', fetch)
   const response = await serveWebDocument(new Request('dsh-app://app/'), root)
   const html = await response.text()
+  expect(response.headers.get('cache-control')).toBeNull()
   expect(html.indexOf('Promise.withResolvers()')).toBeLessThan(html.indexOf('assets/entry.js'))
-  expect(await (await serveWebDocument(new Request('dsh-app://app/assets/entry.js'), root)).text()).toContain('entryLoaded')
+  const entry = await serveWebDocument(new Request('dsh-app://app/assets/entry.js'), root)
+  expect(entry.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+  expect(await entry.text()).toContain('entryLoaded')
   expect(fetch).not.toHaveBeenCalled()
   expect((await serveWebDocument(new Request('dsh-app://app/%2e%2e%2fprivate'), root)).status).toBe(403)
   expect((await serveWebDocument(new Request('dsh-app://app/missing.js'), root)).status).toBe(404)
@@ -62,14 +65,16 @@ it('drops connection-level headers the Host wrote for its own transport', async 
   expect(response.headers.get('etag')).toBe('"1"')
 })
 
-it('replaces the immutable cache header of plugin bundles with no-store and leaves other routes alone', async () => {
+it('preserves immutable cache headers on plugin bundles and requests identity encoding over loopback', async () => {
   const immutable = 'public, max-age=31536000, immutable'
   const fetch = vi.fn().mockImplementation(async () => new Response('js', { headers: { 'cache-control': immutable } }))
   vi.stubGlobal('fetch', fetch)
   const bundle = await forwardWebRequest(new Request('dsh-app://app/plugins/??a/client.js&rev=1'), 'http://127.0.0.1:1234/', 'c')
-  expect(bundle.headers.get('cache-control')).toBe('no-store')
+  expect(bundle.headers.get('cache-control')).toBe(immutable)
+  const [, bundleInit] = fetch.mock.calls[0] as [URL, RequestInit]
+  expect(new Headers(bundleInit.headers).get('accept-encoding')).toBe('identity')
   const chunk = await forwardWebRequest(new Request('dsh-app://app/plugins/a/client.x.js?rev=1'), 'http://127.0.0.1:1234/', 'c')
-  expect(chunk.headers.get('cache-control')).toBe('no-store')
+  expect(chunk.headers.get('cache-control')).toBe(immutable)
   const asset = await forwardWebRequest(new Request('dsh-app://app/api/plugins/list'), 'http://127.0.0.1:1234/', 'c')
   expect(asset.headers.get('cache-control')).toBe(immutable)
 })

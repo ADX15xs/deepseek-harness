@@ -62,6 +62,27 @@ describe('useMountWindow', () => {
     act(() => { result.current.ensureMounted(450) })
     expect(result.current.window).toBe(before)
   })
+
+  it('trims head rows back to the tail minimum only after exceeding the live trim threshold', () => {
+    const { result, rerender } = renderHook(
+      ({ total }: { total: number }) => useMountWindow(total),
+      { initialProps: { total: 100 } },
+    )
+    expect(result.current.window).toEqual({ start: 20, end: 100 })
+
+    // Below threshold (<= 160): trimHead is a no-op.
+    rerender({ total: 180 })
+    const before = result.current.window
+    expect(before).toEqual({ start: 20, end: 180 })
+    act(() => { result.current.trimHead() })
+    expect(result.current.window).toBe(before)
+
+    // Above threshold (> 160): trimHead advances start to end - 80.
+    rerender({ total: 181 })
+    expect(result.current.window).toEqual({ start: 20, end: 181 })
+    act(() => { result.current.trimHead() })
+    expect(result.current.window).toEqual({ start: 101, end: 181 })
+  })
 })
 
 describe('sliceWindow', () => {

@@ -28,6 +28,9 @@ const STATE_ROW = {
   session_key: 'int', revision: 'text?', stored_count: 'int', prefix_hash: 'text',
   header_hash: 'text', indexed_count: 'int', inherited: 'int', live_writer: 'text?',
 } as const
+const LIST_STATES_ROW = { session_id: 'text', ...STATE_ROW } as const
+const LIST_STATES_SQL = 'SELECT s.session_id, st.session_key, st.revision, st.stored_count, st.prefix_hash, st.header_hash, st.indexed_count, st.inherited, st.live_writer FROM sessions AS s JOIN stored_sessions AS st ON st.session_key = s.session_key'
+const HASH_YIELD_INTERVAL = 1_000
 
 /** What an update of the index left outstanding. */
 export interface IndexProgress {
@@ -504,8 +507,11 @@ export class PersistenceSource {
     }
     this.forgetAbsent(this.known, touched)
     this.listingFailed = false
+    // Preload stored states in one query to avoid N+1 per-session state lookups.
+    const storedStates = this.allStates()
     // Sort only changed revisions. Pop newest first without shifting the remaining queue.
-    this.pending = listed.filter(snapshot => !touched.has(snapshot.header.id) && this.needsRead(snapshot))
+    this.pending = listed
+      .filter(snapshot => !touched.has(snapshot.header.id) && this.needsRead(snapshot, storedStates.get(snapshot.header.id)))
       .sort((a, b) => a.header.createdAt - b.header.createdAt || a.header.id.localeCompare(b.header.id))
     this.outstanding = new Set(this.failed.keys())
     for (const snapshot of this.pending) this.outstanding.add(snapshot.header.id)
@@ -519,10 +525,18 @@ export class PersistenceSource {
   }
 
   /** Report whether a listed Session differs from what the index holds. */
-  private needsRead(snapshot: SessionPersistenceSnapshot): boolean {
+  private needsRead(snapshot: SessionPersistenceSnapshot, preloaded?: RowOf<typeof STATE_ROW> | undefined): boolean {
     const id = snapshot.header.id
     if (this.live.has(id) || this.failed.get(id) === snapshot.revision) return false
-    return this.storedChanged(snapshot, this.state(id))
+    return this.storedChanged(snapshot, preloaded !== undefined ? preloaded : this.state(id))
+  }
+
+  private allStates(): Map<string, RowOf<typeof STATE_ROW>> {
+    const { db } = this.bound()
+    const rows = readRows(db.prepare(LIST_STATES_SQL).all(), LIST_STATES_ROW)
+    const states = new Map<string, RowOf<typeof STATE_ROW>>()
+    for (const row of rows) states.set(row.session_id, row)
+    return states
   }
 
   private storedChanged(snapshot: SessionPersistenceSnapshot, state: RowOf<typeof STATE_ROW> | undefined): boolean {
@@ -633,12 +647,23 @@ export class PersistenceSource {
       return log
     })
     const { db, writer } = this.bound()
+    const initialState = this.state(header.id)
+    const preHashed = Math.min(initialState?.stored_count ?? 0, events.length)
+    // Pre-hash the persisted prefix outside the write transaction, in chunks, so a large log
+    // does not stall the event loop while BEGIN IMMEDIATE holds the write lock.
+    const preHash = kept?.through !== preHashed && preHashed > 0
+      ? await this.hashEventsAsync(events, 0, preHashed)
+      : undefined
     const result = transaction(db, () => {
       const started = this.options.now()
       let state = this.state(header.id)
       let indexed = state?.stored_count ?? 0
       let hashed = Math.min(indexed, events.length)
-      let hash = kept?.through === hashed ? kept.hash.copy() : this.hashEvents(events, 0, hashed)
+      let hash = kept?.through === hashed
+        ? kept.hash.copy()
+        : preHash !== undefined && hashed === preHashed
+          ? preHash.copy()
+          : this.hashEvents(events, 0, hashed)
       const headerHash = createHash('sha256').update(JSON.stringify([header, inherited])).digest('hex')
       const matches = state !== undefined && indexed <= events.length && state.header_hash === headerHash && hash.copy().digest('hex') === state.prefix_hash
       if (state !== undefined && !matches) {
@@ -713,6 +738,16 @@ export class PersistenceSource {
     for (let seq = from; seq < end; seq += 1) {
       const event = events[seq] as SessionEvent
       if (this.indexedTypes.has(event.type)) hash.update(JSON.stringify(event)).update('\n')
+    }
+    return hash
+  }
+
+  private async hashEventsAsync(events: readonly SessionEvent[], from: number, end: number): Promise<Hash> {
+    const hash = createHash('sha256')
+    for (let seq = from; seq < end; seq += 1) {
+      const event = events[seq] as SessionEvent
+      if (this.indexedTypes.has(event.type)) hash.update(JSON.stringify(event)).update('\n')
+      if (seq > from && (seq - from) % HASH_YIELD_INTERVAL === 0) await yieldToLoop()
     }
     return hash
   }

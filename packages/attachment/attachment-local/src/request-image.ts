@@ -210,12 +210,52 @@ async function writeCached(path: string, data: Uint8Array): Promise<void> {
 }
 
 /**
+ * Read a cached request image by variant identity without reading or decoding the original attachment.
+ * Returns `undefined` on a cache miss or invalid cached artifact.
+ * @param root - absolute attachment cache root; variants use its `request-images` child.
+ * @param ref - durable normalized attachment reference.
+ * @param target - maximum dimensions, hard byte limit, and preferred byte target.
+ * @param policy - resolved size-reduction controls.
+ * @param expectedAlpha - whether the source attachment carries an alpha plane.
+ * @param signal - optional cancellation for cache I/O.
+ * @returns verified cached request image, or `undefined` when unavailable.
+ */
+export async function tryReadCachedRequestImage(
+  root: string,
+  ref: ImageAttachmentRef,
+  target: ImageRequestTarget,
+  policy: RequestImageResizePolicy,
+  expectedAlpha: boolean,
+  signal?: AbortSignal,
+): Promise<RequestImageAttachment | undefined> {
+  signal?.throwIfAborted()
+  validateTarget(target)
+  const variantId = requestImageVariantId(ref, target, policy)
+  const hash = String(variantId).slice('sha256:'.length)
+  const cached = await readCached(cachePath(root, hash), target, expectedAlpha, signal)
+  if (cached === undefined) return undefined
+  return {
+    variantId,
+    attachment: ref,
+    data: cached.data,
+    mediaType: cached.mediaType,
+    bytes: cached.data.byteLength,
+    width: cached.width,
+    height: cached.height,
+    depth: 'uchar',
+    space: 'srgb',
+    hasAlpha: cached.hasAlpha,
+  }
+}
+
+/**
  * Generate or reuse one request image below the local attachment cache root.
  * @param root - absolute attachment cache root; variants use its `request-images` child.
  * @param attachment - verified normalized attachment bytes and reference.
  * @param target - maximum dimensions, hard byte limit, and preferred byte target; small sources are never enlarged.
  * @param policy - resolved size-reduction controls.
  * @param signal - optional cancellation for cache I/O and image transformation.
+ * @param onSourceAlpha - optional observer receiving the probed source alpha flag.
  * @returns verified request bytes and deterministic variant identity.
  */
 export async function readRequestImageFile(
@@ -224,10 +264,12 @@ export async function readRequestImageFile(
   target: ImageRequestTarget,
   policy: RequestImageResizePolicy,
   signal?: AbortSignal,
+  onSourceAlpha?: (hasAlpha: boolean) => void,
 ): Promise<RequestImageAttachment> {
   signal?.throwIfAborted()
   validateTarget(target)
   const source = await probeImage(attachment.data)
+  onSourceAlpha?.(source.hasAlpha)
   const variantId = requestImageVariantId(attachment.ref, target, policy)
   const hash = String(variantId).slice('sha256:'.length)
   const path = cachePath(root, hash)

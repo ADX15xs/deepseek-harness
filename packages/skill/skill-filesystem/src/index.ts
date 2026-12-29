@@ -7,9 +7,9 @@
 
 import * as nodeFs from 'node:fs/promises'
 import { lstat, readFile, realpath, stat } from 'node:fs/promises'
-import { unwatchFile, watchFile, type Stats } from 'node:fs'
+import { unwatchFile, watch, watchFile, type Stats } from 'node:fs'
 import * as nodePath from 'node:path'
-import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path'
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ExecHostRegistry, ExecHostRunner } from '@deepseek-ai/dsh-exec-host'
 import { ExecHostFiles } from '@deepseek-ai/dsh-fs-exec-host'
@@ -569,6 +569,35 @@ class SkillWatchManager {
   }
 
   private openAncestorWatcher(state: RootWatchState, mode: Extract<RootWatchMode, { kind: 'ancestor' }>): WatchHandle {
+    if (!this.config.usePolling) {
+      const targetName = basename(mode.nextPath)
+      const caseInsensitive = process.platform === 'win32' || process.platform === 'darwin'
+      const normalizedTarget = caseInsensitive ? targetName.toLowerCase() : targetName
+      try {
+        const watcher = watch(mode.anchor, { persistent: false }, (_eventType, filename) => {
+          if (this.closing || state.owners.size === 0) return
+          if (filename !== null && filename !== undefined) {
+            const name = String(filename)
+            const matched = caseInsensitive ? name.toLowerCase() === normalizedTarget : name === normalizedTarget
+            if (!matched) return
+          }
+          void this.handleAncestorWatchEvent(state, mode)
+        })
+        watcher.on('error', () => {
+          if (this.closing || state.owners.size === 0) return
+          state.unhealthy = true
+          this.scheduleRewatch(state)
+        })
+        return {
+          mode,
+          close() {
+            watcher.close()
+          },
+        }
+      } catch (_error) {
+        // Native directory watching failed (for example ENOSPC or EMFILE); fall back to stat polling.
+      }
+    }
     const listener = (_current: Stats, _previous: Stats): void => {
       void this.handleAncestorWatchEvent(state, mode)
     }

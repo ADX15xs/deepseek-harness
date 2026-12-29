@@ -28,17 +28,37 @@ $ErrorActionPreference = 'Stop'
 $target = Join-Path $InstallDir 'app.asar'
 $backup = Join-Path $InstallDir 'app.asar.bak-before-perf-patch'
 
-# Markers that only the patched client bundles emit.
-$markers = @(
-  'data-chat-head-spacer',
-  'orderMaxAnchor',
-  'appendedKeys',
-  'maxAnchorOf',
-  'appendPlan',
-  'locationAgnosticUpdate',
-  'restructureTurns',
-  'scopedSeqsByTurn'
+# Markers that only the patched bundles emit, keyed by archive entry.
+$markerSpecs = @(
+  @{ Entry = 'lib/main.js'; Markers = @('accept-encoding', 'identity', 'public, max-age=31536000, immutable') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js'; Markers = @('fastRealpath', 'realCache', 'return pkg.manifest') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-host-directory-picker-auto/lib/index.js'; Markers = @('linuxChooser: process.platform') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-llm/lib/index.js'; Markers = @('toolsUnchanged') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-llm/lib/types/content.js'; Markers = @('toolsUnchanged') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-util-values/lib/index.js'; Markers = @('deeplyFrozenObjects') },
+  @{ Entry = 'node_modules/@deepseek-ai/dsh-util-values/lib/index.js'; Markers = @('deeplyFrozenObjects') },
+  @{ Entry = 'node_modules/@deepseek-ai/dsh-util-values/lib/types/index.js'; Markers = @('deeplyFrozenObjects') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-session-data/lib/index.js'; Markers = @('decodedCache') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-session-projection/lib/index.js'; Markers = @('viewCache', 'nullView') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-session-projection-cache/lib/index.js'; Markers = @('putDetached') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js'; Markers = @('knownAlpha', 'tryReadCachedRequestImage') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-skill-filesystem/lib/index.js'; Markers = @('normalizedTarget') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js'; Markers = @('data-chat-head-spacer', 'orderMaxAnchor', 'appendedKeys', 'maxAnchorOf', 'appendPlan', 'trimHead', 'MOUNT_LIVE_TRIM_THRESHOLD') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js'; Markers = @('locationAgnosticUpdate', 'restructureTurns', 'scopedSeqsByTurn', 'ConversationComposerSeat', 'transientsByAttempt') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-client-ui-tool/lib/client.js'; Markers = @('deriveAutoReviewDenial(call.block)!==null') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js'; Markers = @('DEFAULT_LIST_CONCURRENCY = 16') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-session-reference/lib/index.js'; Markers = @('listedRecordsCache', 'LISTED_CACHE_TTL_MS') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-session-reference/lib/types/index.js'; Markers = @('listedRecordsCache', 'LISTED_CACHE_TTL_MS') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-file-reference-local/lib/index.js'; Markers = @('READ_ONLY_FILE_SEARCH_TOOLS', 'hasHiddenSegment', 'toolCallNames', 'indexPath') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-session-search-sqlite/lib/index.js'; Markers = @('PRAGMA cache_size = -32768', 'LIST_STATES_SQL', 'hashEventsAsync', 'BATCH_DOC_TEXTS_SQL', 'BATCH_TITLE_TEXTS_SQL', 'prepareSql') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-api-session-controller/lib/client.js'; Markers = @('hasTransients', 'appendToRope', 'APPEND_LEAF_CAPACITY', 'makeSealedLeaf') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-api-session-controller/lib/types/client/contract/events.js'; Markers = @('hasTransients', 'appendToRope', 'APPEND_LEAF_CAPACITY', 'makeSealedLeaf') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-compaction-basic/lib/index.js'; Markers = @('compactionEntryStateCache', 'measureTotalTokens') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-token-meter/lib/index.js'; Markers = @('measureTotalTokens', 'priceSurfaceTotal') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-token-meter/lib/types/index.js'; Markers = @('measureTotalTokens', 'priceSurfaceTotal') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-token-meter/lib/types/route-pricing.js'; Markers = @('priceSurfaceTotal') }
 )
+$totalMarkers = ($markerSpecs | ForEach-Object { $_.Markers.Count } | Measure-Object -Sum).Sum
 
 function Get-Sha([string]$Path) { (Get-FileHash -Path $Path -Algorithm SHA256).Hash }
 
@@ -76,12 +96,19 @@ function Read-ArchiveEntry([string]$Archive, [string]$EntryPath) {
 }
 
 function Test-PatchMarkers([string]$Archive) {
-  $chat = Read-ArchiveEntry $Archive 'dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js'
-  $conv = Read-ArchiveEntry $Archive 'dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js'
-  if ($null -eq $chat -or $null -eq $conv) { return @{ Ok = $false; Missing = @('client bundles not found') } }
-
-  $combined = $chat + $conv
-  $missing = @($markers | Where-Object { -not $combined.Contains($_) })
+  $missing = @()
+  foreach ($spec in $markerSpecs) {
+    $text = Read-ArchiveEntry $Archive $spec.Entry
+    if ($null -eq $text) {
+      $missing += "missing entry: $($spec.Entry)"
+      continue
+    }
+    foreach ($marker in $spec.Markers) {
+      if (-not $text.Contains($marker)) {
+        $missing += "$($spec.Entry): $marker"
+      }
+    }
+  }
   return @{ Ok = ($missing.Count -eq 0); Missing = $missing }
 }
 
@@ -93,14 +120,14 @@ $patchedCheck = Test-PatchMarkers $Patched
 if (-not $patchedCheck.Ok) {
   throw "the patched archive is missing perf-patch markers: $($patchedCheck.Missing -join ', ')"
 }
-Write-Host "   patched archive verified (all $($markers.Count) markers present)"
+Write-Host "   patched archive verified (all $totalMarkers markers across $($markerSpecs.Count) entries present)"
 
 $currentCheck = Test-PatchMarkers $target
 if ($currentCheck.Ok) {
   Write-Host '   installed archive is already patched; nothing to do.'
   return
 }
-Write-Host '   installed archive is stock; proceeding'
+Write-Host '   installed archive is stock or older patch; proceeding'
 
 # The running host keeps app.asar open, so the swap below would fail on a locked
 # file. Stop with a clear message instead of failing mid-swap. A host that is

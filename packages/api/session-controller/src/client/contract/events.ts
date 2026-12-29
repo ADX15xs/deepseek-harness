@@ -34,41 +34,36 @@ export interface SessionAssistantSettlementEntry {
 /** Client-only Assistant frame admitted outside durable cursor algebra. */
 export type SessionTransientEventEntry = Extract<SessionEventLikeEntry, { readonly type: 'transient' }>
 
+const APPEND_LEAF_CAPACITY = 64
+
 interface EventWindowLeaf {
-  readonly kind: 'leaf'
   readonly entries: readonly SessionEventLikeEntry[]
+  readonly hasTransients: boolean | undefined
+  readonly sealed: boolean
+}
+
+interface EventWindowRope {
+  readonly leaves: readonly EventWindowLeaf[]
   readonly length: number
 }
 
-interface EventWindowConcat {
-  readonly kind: 'concat'
-  readonly left: EventWindowNode
-  readonly right: EventWindowNode
-  readonly length: number
+function makeSealedLeaf(entries: readonly SessionEventLikeEntry[]): EventWindowLeaf {
+  return { entries, hasTransients: undefined, sealed: true }
 }
 
-type EventWindowNode = EventWindowLeaf | EventWindowConcat
-
-function leaf(entries: readonly SessionEventLikeEntry[]): EventWindowLeaf {
-  return { kind: 'leaf', entries, length: entries.length }
+function ropeFromEntries(entries: readonly SessionEventLikeEntry[]): EventWindowRope {
+  return entries.length === 0
+    ? { leaves: [], length: 0 }
+    : { leaves: [makeSealedLeaf(entries)], length: entries.length }
 }
 
-function concat(left: EventWindowNode, right: EventWindowNode): EventWindowConcat {
-  return { kind: 'concat', left, right, length: left.length + right.length }
-}
-
-function materialize(node: EventWindowNode): readonly SessionEventLikeEntry[] {
-  if (node.kind === 'leaf') return node.entries
-  const entries = new Array<SessionEventLikeEntry>(node.length)
-  const pending: EventWindowNode[] = [node]
+function materialize(window: EventWindowRope): readonly SessionEventLikeEntry[] {
+  if (window.leaves.length === 0) return []
+  if (window.leaves.length === 1) return (window.leaves[0] as EventWindowLeaf).entries
+  const entries = new Array<SessionEventLikeEntry>(window.length)
   let index = 0
-  while (pending.length > 0) {
-    const current = pending.pop() as EventWindowNode
-    if (current.kind === 'concat') {
-      pending.push(current.right, current.left)
-      continue
-    }
-    for (const entry of current.entries) {
+  for (const leaf of window.leaves) {
+    for (const entry of leaf.entries) {
       entries[index] = entry
       index += 1
     }
@@ -76,8 +71,36 @@ function materialize(node: EventWindowNode): readonly SessionEventLikeEntry[] {
   return entries
 }
 
+function lastEntry(window: EventWindowRope): SessionEventLikeEntry | undefined {
+  for (let i = window.leaves.length - 1; i >= 0; i -= 1) {
+    const entries = (window.leaves[i] as EventWindowLeaf).entries
+    if (entries.length > 0) return entries[entries.length - 1]
+  }
+  return undefined
+}
+
+function appendToRope(window: EventWindowRope, entry: SessionEventLikeEntry): EventWindowRope {
+  const lastIndex = window.leaves.length - 1
+  if (lastIndex >= 0) {
+    const tail = window.leaves[lastIndex] as EventWindowLeaf
+    if (!tail.sealed && tail.entries.length < APPEND_LEAF_CAPACITY) {
+      const nextLeaves = window.leaves.slice()
+      nextLeaves[lastIndex] = {
+        entries: [...tail.entries, entry],
+        hasTransients: tail.hasTransients === undefined ? undefined : tail.hasTransients || entry.type === 'transient',
+        sealed: false,
+      }
+      return { leaves: nextLeaves, length: window.length + 1 }
+    }
+  }
+  return {
+    leaves: [...window.leaves, { entries: [entry], hasTransients: entry.type === 'transient', sealed: false }],
+    length: window.length + 1,
+  }
+}
+
 function windowSnapshot(
-  node: EventWindowNode,
+  node: EventWindowRope,
   hasMore: boolean,
   revision: number,
   change: SessionEventChange,
@@ -119,7 +142,7 @@ export type SessionEventSource = ObservableSnapshot<SessionEventWindow>
 /** Session-owned event feed; every accepted window mutation publishes synchronously. */
 export class MutableSessionEventSource implements SessionEventSource {
   private readonly listeners = new Set<() => void>()
-  private window: EventWindowNode = leaf([])
+  private window: EventWindowRope = ropeFromEntries([])
   private snapshot: SessionEventWindow = windowSnapshot(
     this.window,
     false,
@@ -146,7 +169,7 @@ export class MutableSessionEventSource implements SessionEventSource {
    * @param hasMore - whether older history remains.
    */
   replace(entries: readonly SessionEventLikeEntry[], hasMore: boolean): void {
-    this.window = leaf(entries)
+    this.window = ropeFromEntries(entries)
     this.publish(hasMore, { kind: 'replace', entries })
   }
 
@@ -156,7 +179,12 @@ export class MutableSessionEventSource implements SessionEventSource {
    * @param hasMore - whether still older history remains.
    */
   prepend(entries: readonly SessionEventLikeEntry[], hasMore: boolean): void {
-    this.window = concat(leaf(entries), this.window)
+    if (entries.length > 0) {
+      this.window = {
+        leaves: [makeSealedLeaf(entries), ...this.window.leaves],
+        length: this.window.length + entries.length,
+      }
+    }
     this.publish(hasMore, { kind: 'prepend', entries })
   }
 
@@ -165,11 +193,10 @@ export class MutableSessionEventSource implements SessionEventSource {
    * @param entry - live tail entry.
    */
   append(entry: SessionEventLikeEntry): void {
-    const entries = [entry]
-    this.window = concat(this.window, leaf(entries))
+    this.window = appendToRope(this.window, entry)
     this.publish(this.snapshot.hasMore, {
       kind: 'append',
-      entries,
+      entries: [entry],
     })
   }
 
@@ -179,15 +206,46 @@ export class MutableSessionEventSource implements SessionEventSource {
    * @param entry - durable settlement committed for that attempt.
    */
   settleAssistant(attemptId: LlmAttemptId, entry?: SessionAssistantSettlementEntry): void {
-    const entries = materialize(this.window).filter(candidate => (
-      candidate.type !== 'transient' || candidate.event.data.attemptId !== attemptId
-    ))
-    if (entry !== undefined) {
-      const index = entries.findIndex(candidate => candidate.event.seq > entry.event.seq)
-      if (index < 0) entries.push(entry)
-      else entries.splice(index, 0, entry)
+    const nextLeaves: EventWindowLeaf[] = []
+    let nextLength = 0
+    for (const leaf of this.window.leaves) {
+      if (leaf.hasTransients === false) {
+        nextLeaves.push(leaf)
+        nextLength += leaf.entries.length
+        continue
+      }
+      let remainingTransients = false
+      const filtered: SessionEventLikeEntry[] = []
+      for (const candidate of leaf.entries) {
+        if (candidate.type === 'transient') {
+          if (candidate.event.data.attemptId === attemptId) continue
+          remainingTransients = true
+        }
+        filtered.push(candidate)
+      }
+      if (filtered.length > 0) {
+        nextLeaves.push(
+          filtered.length === leaf.entries.length
+            ? { entries: leaf.entries, hasTransients: remainingTransients, sealed: leaf.sealed }
+            : { entries: filtered, hasTransients: remainingTransients, sealed: true },
+        )
+        nextLength += filtered.length
+      }
     }
-    this.window = leaf(entries)
+    let nextWindow: EventWindowRope = { leaves: nextLeaves, length: nextLength }
+    if (entry !== undefined) {
+      const tail = lastEntry(nextWindow)
+      if (tail === undefined || tail.event.seq <= entry.event.seq) {
+        nextWindow = appendToRope(nextWindow, entry)
+      } else {
+        const entries = materialize(nextWindow).slice()
+        const index = entries.findIndex(candidate => candidate.event.seq > entry.event.seq)
+        if (index < 0) entries.push(entry)
+        else entries.splice(index, 0, entry)
+        nextWindow = ropeFromEntries(entries)
+      }
+    }
+    this.window = nextWindow
     this.publish(this.snapshot.hasMore, {
       kind: 'settle-assistant',
       attemptId,

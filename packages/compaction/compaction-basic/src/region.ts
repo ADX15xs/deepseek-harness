@@ -823,14 +823,41 @@ function buildSummarizationInput(
   }
 }
 
+const compactionEntryStateCache = new WeakMap<Session, { readonly seq: number; readonly state: CompactionEntryState }>()
+
 /** Inspect open-turn, unmatched-compaction, and latest seed-boundary state independently. */
 function inspectCompactionEntryState(session: Session): CompactionEntryState {
+  const currentSeq = session.seq
+  const cached = compactionEntryStateCache.get(session)
+  if (cached !== undefined && cached.seq === currentSeq) return cached.state
+  if (cached !== undefined && cached.seq < currentSeq) {
+    let { openTurn, unmatchedCompactionStart, latestEndSeedSeq } = cached.state
+    for (let seq = cached.seq; seq < currentSeq; seq += 1) {
+      // Existing Session history read; migration deferred.
+      // oxlint-disable-next-line typescript/no-non-null-assertion, typescript/no-deprecated
+      const event = session.eventAt(SessionSeq(seq))!
+      if (event.type === 'session/end-seed') {
+        latestEndSeedSeq = event.seq
+      } else if (event.type === 'compaction/start') {
+        unmatchedCompactionStart = event
+      } else if (event.type === 'compaction/end') {
+        unmatchedCompactionStart = undefined
+      } else if (event.type === 'turn/start') {
+        openTurn = event.data.turn
+      } else if (event.type === 'turn/end') {
+        openTurn = null
+      }
+    }
+    const state: CompactionEntryState = { openTurn, unmatchedCompactionStart, latestEndSeedSeq }
+    compactionEntryStateCache.set(session, { seq: currentSeq, state })
+    return state
+  }
   let openTurn: number | null = null
   let openTurnStateKnown = false
   let unmatchedCompactionStart: SessionEvent<'compaction/start'> | undefined
   let compactionEntryStateKnown = false
   let latestEndSeedSeq: SessionSeq | undefined
-  for (let seq = session.seq - 1; seq >= 0; seq -= 1) {
+  for (let seq = currentSeq - 1; seq >= 0; seq -= 1) {
     // Existing Session history read; migration deferred.
     // oxlint-disable-next-line typescript/no-non-null-assertion, typescript/no-deprecated
     const event = session.eventAt(SessionSeq(seq))!
@@ -857,5 +884,7 @@ function inspectCompactionEntryState(session: Session): CompactionEntryState {
       && compactionEntryStateKnown
       && latestEndSeedSeq !== undefined) break
   }
-  return { openTurn, unmatchedCompactionStart, latestEndSeedSeq }
+  const state: CompactionEntryState = { openTurn, unmatchedCompactionStart, latestEndSeedSeq }
+  compactionEntryStateCache.set(session, { seq: currentSeq, state })
+  return state
 }

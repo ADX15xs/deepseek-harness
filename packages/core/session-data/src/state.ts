@@ -90,6 +90,10 @@ interface DecodedRow {
   readonly seq: SessionSeqCursor
 }
 
+type CachedDecodedRow =
+  | { readonly ver: number; readonly schema: ZodType; readonly entry: StateEntry; readonly state: unknown; readonly seq: SessionSeqCursor }
+  | { readonly ver: number; readonly schema: ZodType; readonly invalid: true }
+
 /**
  * The registry key of a Session or session data: its data's read-only view.
  * A view passed directly is its own key.
@@ -140,6 +144,7 @@ function metaOf(def: ErasedStateDefinition, cell: StateCell, registered: boolean
  */
 export class SessionStateRegistry {
   private readonly entries = new Map<string, StateEntry>()
+  private readonly decodedCache = new WeakMap<SessionStoredStateRows, Map<string, CachedDecodedRow>>()
 
   /**
    * Retain one registration on `ctx`'s fiber: share the live generation of its
@@ -345,6 +350,11 @@ export class SessionStateRegistry {
   /** The selected rows a live generation accepts, in row order; see {@link decodeCheckpoint}. */
   private decodeRows(rows: SessionStoredStateRows, keys: SessionStateKeySelection | undefined): DecodedRow[] {
     const selected = selectedKeys(keys)
+    let rowCache = this.decodedCache.get(rows)
+    if (rowCache === undefined) {
+      rowCache = new Map()
+      this.decodedCache.set(rows, rowCache)
+    }
     const decoded: DecodedRow[] = []
     for (const [key, row] of Object.entries(rows)) {
       if (selected !== undefined && !selected.has(key)) continue
@@ -352,13 +362,23 @@ export class SessionStateRegistry {
       if (entry === undefined || entry.refs === 0) continue
       const { stateSchema } = entry.def
       if (stateSchema === undefined || row.ver !== entry.def.stateVersion) continue
+      const cached = rowCache.get(key)
+      if (cached !== undefined && cached.ver === row.ver && cached.schema === stateSchema) {
+        if ('invalid' in cached) continue
+        if (cached.entry === entry) {
+          decoded.push({ entry, state: cached.state, seq: cached.seq })
+          continue
+        }
+      }
       let state: unknown
       try {
         state = stateSchema.parse(row.val)
       } catch {
         // A row the generation's schema rejects is unusable; its key folds from `init`.
+        rowCache.set(key, { ver: row.ver, schema: stateSchema, invalid: true })
         continue
       }
+      rowCache.set(key, { ver: row.ver, schema: stateSchema, entry, state, seq: row.seq })
       decoded.push({ entry, state, seq: row.seq })
     }
     return decoded

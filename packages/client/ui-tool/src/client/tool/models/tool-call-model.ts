@@ -192,7 +192,12 @@ export interface ToolRowModel {
   state: ToolRowState
 }
 
-function deriveAutoReviewDenial(block: ToolCallBlock): AutoReviewDenial | null {
+/**
+ * Read the structured Auto-review denial identity from a Tool call block without building the full row model.
+ * @param block - preparing call, dispatched call, or result from the snapshot.
+ * @returns the denial reason wrapper, or null for any other block.
+ */
+export function deriveAutoReviewDenial(block: ToolCallBlock): AutoReviewDenial | null {
   if (!('kind' in block) || !block.isError) return null
   const error = block.error
   if (error?.name !== 'AutoReviewDeniedError' || error.code !== 'AUTO_REVIEW_DENIED') return null

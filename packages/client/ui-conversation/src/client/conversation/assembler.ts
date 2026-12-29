@@ -203,6 +203,8 @@ export class ConversationNodeAssembler implements ConversationViewSnapshotStore 
   private readonly contextsBySeq = new Map<number, InternalContext[]>()
   private readonly contextsByTarget = new Map<string, Set<InternalContext>>()
   private readonly inputs = new Map<number, SessionEventLikeEntry>()
+  /** Transient live-chunk sequence numbers indexed by attempt id so settlement avoids scanning all inputs. */
+  private readonly transientsByAttempt = new Map<LlmAttemptId, Set<number>>()
   private readonly locationIndex = new ConversationLocationIndex()
   private readonly dirty = new Set<InternalContext>()
   private readonly dirtyByTarget = new Map<string, Set<InternalContext>>()
@@ -256,13 +258,17 @@ export class ConversationNodeAssembler implements ConversationViewSnapshotStore 
     this.contextsBySeq.clear()
     this.contextsByTarget.clear()
     this.inputs.clear()
+    this.transientsByAttempt.clear()
     this.dirty.clear()
     this.dirtyByTarget.clear()
     this.revised.clear()
     this.dependents.clear()
     this.hasMore = hasMore
     const sorted = [...entries].sort((left, right) => left.event.seq - right.event.seq)
-    for (const entry of sorted) this.inputs.set(entry.event.seq, entry)
+    for (const entry of sorted) {
+      this.inputs.set(entry.event.seq, entry)
+      this.trackTransient(entry)
+    }
     this.locationIndex.rebuild(sorted)
     this.timelineDirty = true
     for (const entry of sorted) this.matchInput(entry)
@@ -282,7 +288,8 @@ export class ConversationNodeAssembler implements ConversationViewSnapshotStore 
     const event = record.event
     if (this.inputs.has(event.seq)) return 'none'
     if (this.revised.size > 0) this.revised.clear()
-    this.inputs.set(event.seq, record)
+    this.inputs.set(record.event.seq, record)
+    this.trackTransient(record)
     let publication: ConversationPublication = 'none'
     if (event.type !== 'assistant/live-chunk' && isLocationBoundary(event.type)) {
       const previousTimeline = this.locationIndex.snapshot()
@@ -316,13 +323,13 @@ export class ConversationNodeAssembler implements ConversationViewSnapshotStore 
     entry?: SessionAssistantSettlementEntry,
   ): ConversationPublication {
     this.revised.clear()
-    const retired = [...this.inputs.values()].filter((candidate): candidate is SessionTransientEventEntry => (
-      candidate.type === 'transient'
-      && candidate.event.data.attemptId === attemptId
-    ))
-    const retiredSeqs = new Set(retired.map(candidate => candidate.event.seq))
+    const retiredSeqs = this.transientsByAttempt.get(attemptId) ?? new Set<number>()
+    this.transientsByAttempt.delete(attemptId)
+    const retired: SessionTransientEventEntry[] = []
     const affected = new Set<InternalContext>()
     for (const seq of retiredSeqs) {
+      const candidate = this.inputs.get(seq)
+      if (candidate?.type === 'transient') retired.push(candidate)
       this.inputs.delete(seq)
       for (const context of this.contextsBySeq.get(seq) ?? []) affected.add(context)
       this.contextsBySeq.delete(seq)
@@ -359,7 +366,10 @@ export class ConversationNodeAssembler implements ConversationViewSnapshotStore 
     const fresh = entries
       .filter(entry => !this.inputs.has(entry.event.seq))
       .sort((left, right) => left.event.seq - right.event.seq)
-    for (const entry of fresh) this.inputs.set(entry.event.seq, entry)
+    for (const entry of fresh) {
+      this.inputs.set(entry.event.seq, entry)
+      this.trackTransient(entry)
+    }
     this.hasMore = hasMore
     const previousTimeline = this.locationIndex.snapshot()
     const changedLocations = this.locationIndex.rebuild(this.sortedInputs())
@@ -377,6 +387,17 @@ export class ConversationNodeAssembler implements ConversationViewSnapshotStore 
     if (changedLocations.size > 0) publication = 'immediate'
     this.revised.clear()
     return publication
+  }
+
+  private trackTransient(entry: SessionEventLikeEntry): void {
+    if (entry.type !== 'transient') return
+    const attemptId = entry.event.data.attemptId
+    let seqs = this.transientsByAttempt.get(attemptId)
+    if (seqs === undefined) {
+      seqs = new Set()
+      this.transientsByAttempt.set(attemptId, seqs)
+    }
+    seqs.add(entry.event.seq)
   }
 
   /**

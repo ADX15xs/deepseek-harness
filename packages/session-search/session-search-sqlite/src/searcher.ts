@@ -7,7 +7,7 @@
  * @module @deepseek-ai/dsh-session-search-sqlite/searcher
  */
 
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, StatementSync } from 'node:sqlite'
 import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import type {
   SessionSearchNumberRange,
@@ -102,10 +102,15 @@ function rank(left: SessionMatches, right: SessionMatches): number {
   return right.best.score - left.best.score || right.best.time - left.best.time || left.session.session_key - right.session.session_key
 }
 
+const PREPARED_SQL_CACHE_LIMIT = 64
+const BATCH_DOC_TEXTS_SQL = 'SELECT doc_id, text FROM docs WHERE doc_id IN (SELECT value FROM json_each(?))'
+const BATCH_TITLE_TEXTS_SQL = 'SELECT t.session_key, d.text FROM titles AS t JOIN docs AS d ON d.doc_id = t.doc_id WHERE t.session_key IN (SELECT value FROM json_each(?))'
+
 /** Executes ranked reads; owns no transaction and never writes. */
 export class SessionSearcher {
   private query: CompiledQuery | undefined
   private readonly weightByCode: readonly number[]
+  private readonly preparedSql = new Map<string, StatementSync>()
 
   constructor(
     private readonly db: DatabaseSync,
@@ -143,7 +148,7 @@ export class SessionSearcher {
       // Traverse the ordered posting list once, not once per verification window.
       const { candidateLimit, candidateDepth } = this.config
       const sql = this.sql.text('search/postings').replaceAll('{{table}}', postings.table)
-      const candidates = this.db.prepare(sql).iterate(postings.match, candidateDepth)
+      const candidates = this.prepareSql(sql).iterate(postings.match, candidateDepth)
       const batch: number[] = []
       const verify = (): void => {
         const rows = this.bound(query, () => this.verify(spec, predicate, batch))
@@ -175,7 +180,7 @@ export class SessionSearcher {
       found.clear()
       const batch = fresh.slice(0, spec.limit - emitted.size)
       for (const entry of batch) emitted.add(entry.session.session_key)
-      if (batch.length > 0) yield batch.map(entry => this.hit(entry, query))
+      if (batch.length > 0) yield this.hits(batch, query)
       if (fresh.length > batch.length) return true
       if (window.exhausted) return false
     }
@@ -210,7 +215,7 @@ export class SessionSearcher {
     }
     params.push(spec.limit + 1)
     const sql = this.sql.text('search/within').replace('/*ranges*/', where(clauses))
-    const rows = this.bound(query, () => readRows(this.db.prepare(sql).all(...params),
+    const rows = this.bound(query, () => readRows(this.prepareSql(sql).all(...params),
       { doc_id: 'int', seq: 'int', time: 'int', field: 'int', text: 'payload', score: 'real' }))
     return rows.map(row => ({
       seq: SessionSeq(row.seq),
@@ -235,13 +240,30 @@ export class SessionSearcher {
     }
   }
 
+  private prepareSql(sql: string): StatementSync {
+    const cached = this.preparedSql.get(sql)
+    if (cached !== undefined) {
+      // Refresh recency for bounded LRU eviction.
+      this.preparedSql.delete(sql)
+      this.preparedSql.set(sql, cached)
+      return cached
+    }
+    const statement = this.db.prepare(sql)
+    if (this.preparedSql.size >= PREPARED_SQL_CACHE_LIMIT) {
+      const oldest = this.preparedSql.keys().next().value
+      if (oldest !== undefined) this.preparedSql.delete(oldest)
+    }
+    this.preparedSql.set(sql, statement)
+    return statement
+  }
+
   private titleMatches(spec: ResolvedSessionSearchQuery, predicate: CompiledSessionPredicate): MatchRow[] {
     const params: Array<string | number> = [...predicate.params]
     const clauses = [...rangeClauses('d.time', spec.eventTime, params), ...rangeClauses('d.seq', spec.eventSeq, params)]
     const sql = this.sql.text('search/titles')
       .replace('/*ranges*/', where(clauses))
       .replace('/*sessions*/', predicate.sql)
-    return readRows(this.db.prepare(sql).all(...params), MATCH_ROW)
+    return readRows(this.prepareSql(sql).all(...params), MATCH_ROW)
   }
 
   /** Score the given texts against the bound query and join each match to the Sessions whose history holds it. */
@@ -252,7 +274,7 @@ export class SessionSearcher {
     const sql = this.sql.text('search/verify')
       .replace('/*ranges*/', where(clauses))
       .replace('/*sessions*/', predicate.sql)
-    return readRows(this.db.prepare(sql).all(...params), MATCH_ROW)
+    return readRows(this.prepareSql(sql).all(...params), MATCH_ROW)
   }
 
   private scannedMatches(
@@ -285,29 +307,47 @@ export class SessionSearcher {
     limit: number,
   ): Generator<SessionSearchSessionHit[], boolean> {
     const ranked = [...found.values()].sort(rank)
-    if (ranked.length > 0) yield ranked.slice(0, limit).map(entry => this.hit(entry, query))
+    if (ranked.length > 0) yield this.hits(ranked.slice(0, limit), query)
     return ranked.length > limit
   }
 
-  private hit(entry: SessionMatches, query: CompiledQuery): SessionSearchSessionHit {
-    const { session } = entry
-    const best = entry.best.field === 0 ? entry.content ?? entry.best : entry.best
-    const texts = readRows(this.sql.prepare(this.db, 'search/excerpt')
-      .all(best.doc_id, session.session_key), { doc_id: 'int', text: 'payload' }).map(row => decodeStoredText(row.text))
-    const bestText = texts[0] as string
-    const title = texts[1]
-    return {
-      sessionId: SessionId(session.session_id),
-      ...(title === undefined ? {} : { title }),
-      ...(session.cwd === null ? {} : { cwd: session.cwd }),
-      createdAt: session.created_at,
-      ...(session.parent_session === null ? {} : { parentSession: SessionId(session.parent_session) }),
-      match: {
-        field: fieldOfCode(best.field),
-        seq: SessionSeq(best.seq),
-        time: best.time,
-        ...buildExcerpt(bestText, query.terms, this.config.snippetChars, this.folder),
-      },
+  private hits(entries: readonly SessionMatches[], query: CompiledQuery): SessionSearchSessionHit[] {
+    if (entries.length === 0) return []
+    const docIds = new Set<number>()
+    const sessionKeys = new Set<number>()
+    for (const entry of entries) {
+      const best = entry.best.field === 0 ? entry.content ?? entry.best : entry.best
+      docIds.add(best.doc_id)
+      sessionKeys.add(entry.session.session_key)
     }
+    const docTexts = new Map<number, string>()
+    for (const row of readRows(this.prepareSql(BATCH_DOC_TEXTS_SQL).all(JSON.stringify([...docIds])),
+      { doc_id: 'int', text: 'payload' })) {
+      docTexts.set(row.doc_id, decodeStoredText(row.text))
+    }
+    const titleTexts = new Map<number, string>()
+    for (const row of readRows(this.prepareSql(BATCH_TITLE_TEXTS_SQL).all(JSON.stringify([...sessionKeys])),
+      { session_key: 'int', text: 'payload' })) {
+      titleTexts.set(row.session_key, decodeStoredText(row.text))
+    }
+    return entries.map((entry) => {
+      const { session } = entry
+      const best = entry.best.field === 0 ? entry.content ?? entry.best : entry.best
+      const bestText = docTexts.get(best.doc_id) as string
+      const title = titleTexts.get(session.session_key)
+      return {
+        sessionId: SessionId(session.session_id),
+        ...(title === undefined ? {} : { title }),
+        ...(session.cwd === null ? {} : { cwd: session.cwd }),
+        createdAt: session.created_at,
+        ...(session.parent_session === null ? {} : { parentSession: SessionId(session.parent_session) }),
+        match: {
+          field: fieldOfCode(best.field),
+          seq: SessionSeq(best.seq),
+          time: best.time,
+          ...buildExcerpt(bestText, query.terms, this.config.snippetChars, this.folder),
+        },
+      }
+    })
   }
 }
