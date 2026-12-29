@@ -129,6 +129,7 @@ export async function openSearchDatabase(
       }
     })
     db.exec(`PRAGMA journal_mode = ${journalMode.toUpperCase()}; PRAGMA synchronous = NORMAL;`)
+    db.exec('PRAGMA cache_size = -32768; PRAGMA temp_store = MEMORY;')
     db.exec(`PRAGMA journal_size_limit = ${INDEX_JOURNAL_LIMIT_BYTES}; PRAGMA wal_autocheckpoint = ${INDEX_WAL_AUTOCHECKPOINT_PAGES};`)
     return db
   } catch (error: unknown) {

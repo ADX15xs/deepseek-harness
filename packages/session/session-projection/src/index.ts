@@ -243,6 +243,8 @@ interface ViewCell {
 interface ViewEntry {
   readonly def: ErasedDefinition
   readonly cells: WeakMap<ReadonlySessionData, ViewCell>
+  readonly viewCache: WeakMap<object, unknown>
+  nullView?: { readonly value: unknown }
   /**
    * Live registrants sharing this unit. `0` marks a released predecessor whose
    * state generation `sessionData.getStates()` still serves.
@@ -429,7 +431,7 @@ export class SessionProjectionRegistry extends Service {
       // handle's thenable. A `stateVersion` conflict throws here, before the view table moves.
       state = this.ctx.sessionData.register(definition)
       if (existing === undefined || existing.refs === 0) {
-        registration = { def: erased, cells: new WeakMap(), refs: 1 }
+        registration = { def: erased, cells: new WeakMap(), viewCache: new WeakMap(), refs: 1 }
         this.viewCells.set(key, registration)
         this.summaryKeySet = undefined
       } else {
@@ -702,11 +704,24 @@ export class SessionProjectionRegistry extends Service {
     }
   }
 
-  /** Return one schema-validated wire value. */
+  /** Return one schema-validated wire value, memoized per state reference (and `null`). */
   private viewCell(registration: ViewEntry, state: unknown): unknown {
     const wire = registration.def.wire
     /* v8 ignore next -- every caller filters to units with wire before calling viewCell. */
     if (wire === undefined) throw new Error(`session projection ${JSON.stringify(registration.def.key)} has no wire view`)
+    if (state === null) {
+      if (registration.nullView === undefined) {
+        registration.nullView = { value: wire.viewSchema.parse(wire.view(state)) }
+      }
+      return registration.nullView.value
+    }
+    if (typeof state === 'object') {
+      const target = state as object
+      if (registration.viewCache.has(target)) return registration.viewCache.get(target)
+      const parsed = wire.viewSchema.parse(wire.view(state))
+      registration.viewCache.set(target, parsed)
+      return parsed
+    }
     return wire.viewSchema.parse(wire.view(state))
   }
 }

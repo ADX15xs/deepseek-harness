@@ -2949,8 +2949,8 @@ describe('JsonlSessionPersistence listing concurrency', () => {
     return (await readdir(dir, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => join(dir, entry.name))
   }
 
-  it('validates listConcurrency as a positive integer that defaults to 3', () => {
-    expect(JsonlSessionPersistence.Config({ root: listingRoot }).listConcurrency).toBe(3)
+  it('validates listConcurrency as a positive integer that defaults to 16', () => {
+    expect(JsonlSessionPersistence.Config({ root: listingRoot }).listConcurrency).toBe(16)
     expect(JsonlSessionPersistence.Config({ root: listingRoot, listConcurrency: 1 }).listConcurrency).toBe(1)
     expect(() => JsonlSessionPersistence.Config({ root: listingRoot, listConcurrency: 0 })).toThrow()
     expect(() => JsonlSessionPersistence.Config({ root: listingRoot, listConcurrency: 1.5 })).toThrow()

@@ -37,7 +37,7 @@ import { advanceMeasurement, measurementProjectionDefinition } from './measureme
 import type { MeasurementState } from './measurement-projection.ts'
 import { commitSurfaceTokens, planSurfaceTokens } from './surface-fold.ts'
 import type { MeterSurfaceNode } from './surface-fold.ts'
-import { priceSurface } from './route-pricing.ts'
+import { priceSurface, priceSurfaceTotal } from './route-pricing.ts'
 
 export type * from './types.ts'
 
@@ -192,6 +192,44 @@ export class TokenMeter extends Service {
       surfaceTokens: surface.surfaceTokens,
       nodes: surface.nodes,
     }))
+  }
+
+  /**
+   * Compute only the total token count for the current surface and optional header override,
+   * skipping per-node allocation, cloning, and freezing.
+   * @param session - session to replay through its current durable tail.
+   * @param requestHeader - optional effective request envelope replacing the latest logged header.
+   * @returns total estimated or usage-anchored token count, matching `measure().totalTokens`.
+   */
+  measureTotalTokens(session: Session, requestHeader?: EpochHeader): number {
+    const { prices: state, measurement } = this._sync(session)
+    const header = requestHeader === undefined
+      ? this._cachedHeader(state, measurement.headerSeq)
+      : canonicalHeader(requestHeader)
+    const pricing = this._routeImagePricing(header)
+    const fileText = this._fileRequestText()
+    const surfaceTokens = priceSurfaceTotal(state.surface, pricing, fileText)
+    const anchor = measurement.anchor
+
+    let baselineTokens: number
+    let surfaceDeltaTokens: number
+    if (anchor !== null && optionalHeaderEquals(this._cachedHeader(state, anchor.headerSeq), header)) {
+      const anchorSurfaceTokens = priceSurfaceTotal(state.anchorNodes, pricing, fileText)
+        + anchor.assistantTokens
+      const estimatedAnchorTokens = estimateToolsTokens(header) + anchorSurfaceTokens
+      const usage = anchor.usage
+      baselineTokens = usage !== null && usageTokens(usage) >= estimatedAnchorTokens
+        ? usageTokens(usage)
+        : estimatedAnchorTokens
+      surfaceDeltaTokens = surfaceTokens - anchorSurfaceTokens
+    } else if (header === undefined && surfaceTokens === 0) {
+      baselineTokens = 0
+      surfaceDeltaTokens = 0
+    } else {
+      baselineTokens = estimateToolsTokens(header) + surfaceTokens
+      surfaceDeltaTokens = 0
+    }
+    return Math.max(0, baselineTokens + surfaceDeltaTokens)
   }
 
   /** Resolve the routed model's image pricing, when the llm service and route declare one. */

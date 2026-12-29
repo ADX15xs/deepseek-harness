@@ -1,6 +1,5 @@
-import { useEffect } from 'react'
+import { memo, useEffect } from 'react'
 import type { ConversationSessionSlotProps } from '../contract/slots.ts'
-import { conversationPhase } from '../contract/snapshot.ts'
 import { resolveActiveView } from '../view-selection.ts'
 import { restoredViewRequest } from '../stores.ts'
 import css from './ConversationRoot.module.css'
@@ -11,7 +10,7 @@ import css from './ConversationRoot.module.css'
  * @param props - Strict Session input/store, view ledger, and render shares.
  * @returns the active view area, or null while the Session remains blank.
  */
-export function DefaultConversationViews({
+export const DefaultConversationViews = memo(function DefaultConversationViews({
   view, useSession, useConversation, useConversationViews, inputActions, useStore, actions,
   renderSlot, bindDraftPersistence, openView, useInspectCall, useInspectRequest,
 }: ConversationSessionSlotProps) {
@@ -20,8 +19,8 @@ export function DefaultConversationViews({
   const inspectRequest = useInspectRequest(value => value)
   const selectedId = useStore(s => s.view)
   const active = resolveActiveView(tabs, selectedId)
-  const session = useSession(s => s)
-  const conversation = useConversation(s => s)
+  const hideForBlank = useSession(s => s.blank && !s.running && !s.promptAttempted)
+  const hasActiveTargets = useConversation(s => s.activeTargets.size > 0)
   const viewRequest = useStore(s => restoredViewRequest(s.viewRequest))
 
   useEffect(() => {
@@ -31,7 +30,7 @@ export function DefaultConversationViews({
     // The Session input owns content before this persistence writer is attached.
   }, [inputActions])
 
-  if (session.blank && conversationPhase(session, conversation) === 'blank') return null
+  if (hideForBlank && !hasActiveTargets) return null
   const viewId = view ?? active?.id
   return (
     <div className={css.viewArea}>
@@ -44,4 +43,4 @@ export function DefaultConversationViews({
       }, { only: viewId })}
     </div>
   )
-}
+})

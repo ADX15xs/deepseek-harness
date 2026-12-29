@@ -1,7 +1,7 @@
 // An enclosing `[data-conversation-scroll]` owns scrolling when present;
 // otherwise this view owns it. Each row subscribes to one stable node key.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type {
   NodeKey, RenderEntry,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -21,7 +21,7 @@ import { mergeTurnRailItems } from './turn-rail-items.ts'
 import { useTextInteraction } from './text-interaction.ts'
 import { useChatScroll } from './use-chat-scroll.ts'
 import { chatRenderKey } from './render-entry.ts'
-import { sliceWindow, useMountWindow } from './use-mount-window.ts'
+import { MOUNT_LIVE_TRIM_THRESHOLD, sliceWindow, useMountWindow } from './use-mount-window.ts'
 import {
   fileMediaUrl, resolveWorkingDirectory, resolveWorkspacePath, sessionFileAddress,
 } from '@deepseek-ai/dsh-util-workspace-path'
@@ -66,7 +66,7 @@ const MOTION_TAIL_MS = 800
  * The chat view slot entry: pure component over the composed props; each
  * ordered business Node crosses the keyed renderer seat.
  */
-export function ChatView({
+export const ChatView = memo(function ChatView({
   useSession, useChat, useConversation, renderSlot,
   sessionId, openFile, openExternalLink, resolveFilePath, useContextMenu,
   loadOlder, consumeOlder, loadThrough, loadImage, inspectCall, inspectRequest, chatScroll, forkAt,
@@ -105,7 +105,7 @@ export function ChatView({
   headKeyRef.current = headKey
   // Rows outside the mount window stay unmounted; the window keeps the tail
   // mounted for live output and widens toward the head as the reader scrolls.
-  const { window: mountWindow, widenHead, ensureMounted, heights } = useMountWindow(entries.length, prependShift)
+  const { window: mountWindow, widenHead, ensureMounted, trimHead, heights } = useMountWindow(entries.length, prependShift)
   const flow = useMemo(() => sliceWindow(entries, mountWindow, chatRenderKey), [entries, mountWindow])
   const headSpacerHeight = useMemo(
     () => mountWindow.start === 0 ? 0 : heights.total(flow.headKeys),
@@ -279,6 +279,8 @@ export function ChatView({
     transcriptView,
   })
   const { listRef } = scroll
+  // Trim old head rows while following live tail output so multi-thousand-step sessions keep DOM size bounded.
+  const shouldTrimLiveHead = scroll.followingTail && mountWindow.end - mountWindow.start > MOUNT_LIVE_TRIM_THRESHOLD
   const focusTranscript = useCallback(() => { listRef.current?.focus({ preventScroll: true }) }, [listRef])
   const interactionSurfaceRef = useRef<HTMLDivElement>(null)
   const interactionIds = useInteractionIds(ids => ids)
@@ -290,20 +292,24 @@ export function ChatView({
   useLayoutEffect(() => {
     const column = scroll.columnRef.current
     if (column === null) return
-    const rows = Array.from(column.children).filter(
+    const flowHost = column.querySelector(':scope > [data-slot="conversation.chat.flow"]') ?? column
+    const rows = Array.from(flowHost.children).filter(
       element => element instanceof HTMLElement && element.dataset.chatAnchorKey !== undefined,
     )
     for (let index = 0; index < flow.rows.length; index++) {
       const element = rows[index] as HTMLElement | undefined
       if (element !== undefined) heights.record(chatRenderKey(flow.rows[index] as RenderEntry), element.offsetHeight)
     }
-  })
+  }, [flow.rows, heights, scroll.columnRef])
   // Rail jumps to an earlier Turn must find that Turn's anchor mounted before
   // the viewport can align to it. The anchor resolves against the grouped
   // entries, whose node references carry the same keys in grouped and flat
   // modes; when the row sits outside the mount window, widen first and issue
   // the navigation from the widened commit.
   const pendingAnchorRef = useRef<typeof railItems[number] | null>(null)
+  useEffect(() => {
+    if (shouldTrimLiveHead && pendingAnchorRef.current === null) trimHead()
+  }, [shouldTrimLiveHead, trimHead])
   const navigateToTurn = useCallback((item: typeof railItems[number]) => {
     if (item.anchor.kind === 'loaded') {
       const anchorKey = item.anchor.key
@@ -325,7 +331,7 @@ export function ChatView({
     if (index < 0 || index < mountWindow.start || index >= mountWindow.end) return
     pendingAnchorRef.current = null
     scroll.navigateToTurn(pending)
-  })
+  }, [entries, mountWindow, scroll.navigateToTurn])
 
   return (
     <div className={css.frame}>
@@ -427,7 +433,7 @@ export function ChatView({
       )}
     </div>
   )
-}
+})
 
 /** In-page Host open-path refusal: the wire reason plus a retry of the same path. */
 function FileOpenErrorDialog({

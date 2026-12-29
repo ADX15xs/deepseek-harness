@@ -22,7 +22,7 @@ import { commitPreparedImageFile, normalizedImagePath, prepareImageFile, readIma
 import {
   readFileStreamVerbatim, saveFileStreamVerbatim, saveFileVerbatim, storedFilePath,
 } from './file-store.ts'
-import { readRequestImageFile, requestImageVariantId } from './request-image.ts'
+import { readRequestImageFile, requestImageVariantId, tryReadCachedRequestImage } from './request-image.ts'
 import type { RequestImageResizePolicy } from './request-image.ts'
 
 export { canPassThroughNormalization, normalizeImage } from './normalization.ts'
@@ -185,6 +185,7 @@ export class LocalAttachmentStore extends AttachmentStore {
   private readonly cacheRoot: string
   private readonly compression: CompressionLimiter
   private readonly requestInflight = new Map<string, SharedRequest<RequestImageAttachment>>()
+  private readonly knownAlpha = new Map<string, boolean>()
 
   constructor(ctx: Context, config: Config) {
     super(ctx)
@@ -293,16 +294,29 @@ export class LocalAttachmentStore extends AttachmentStore {
       operation = undefined
     }
     if (operation === undefined) {
-      const shared = new SharedRequest<RequestImageAttachment>(sharedSignal => this.compression.run(async () => {
-        const request = await readRequestImageFile(
-          this.cacheRoot,
-          stored ?? await this.readImage(ref, sharedSignal),
-          target,
-          this.requestImageResizePolicy,
-          sharedSignal,
-        )
-        return request
-      }))
+      const attachmentKey = String(ref.attachmentId)
+      const shared = new SharedRequest<RequestImageAttachment>(async (sharedSignal) => {
+        if (stored === undefined) {
+          const expectedAlpha = this.knownAlpha.get(attachmentKey)
+          if (expectedAlpha !== undefined) {
+            const fastHit = await tryReadCachedRequestImage(
+              this.cacheRoot, ref, target, this.requestImageResizePolicy, expectedAlpha, sharedSignal,
+            )
+            if (fastHit !== undefined) return fastHit
+          }
+        }
+        return this.compression.run(async () => {
+          const request = await readRequestImageFile(
+            this.cacheRoot,
+            stored ?? await this.readImage(ref, sharedSignal),
+            target,
+            this.requestImageResizePolicy,
+            sharedSignal,
+            (hasAlpha) => { this.rememberAlpha(attachmentKey, hasAlpha) },
+          )
+          return request
+        })
+      })
       operation = shared
       this.requestInflight.set(key, shared)
       void shared.promise.finally(() => {
@@ -310,6 +324,15 @@ export class LocalAttachmentStore extends AttachmentStore {
       }).catch(() => {})
     }
     return operation.wait(signal)
+  }
+
+  private rememberAlpha(attachmentKey: string, hasAlpha: boolean): void {
+    this.knownAlpha.delete(attachmentKey)
+    this.knownAlpha.set(attachmentKey, hasAlpha)
+    if (this.knownAlpha.size > 4096) {
+      const oldest = this.knownAlpha.keys().next()
+      if (!oldest.done) this.knownAlpha.delete(oldest.value)
+    }
   }
 
 }

@@ -183,33 +183,47 @@ function realSpellings(path: string): string[] {
   }
 }
 
-function canonicalPath(path: string): string {
+const fastRealpath: (path: string) => string = typeof realpathSync.native === 'function'
+  ? realpathSync.native
+  : realpathSync
+
+function canonicalPath(path: string, cache?: Map<string, string>): string {
+  const cached = cache?.get(path)
+  if (cached !== undefined) return cached
+  let resolved: string
   try {
-    return realpathSync(path)
+    resolved = fastRealpath(path)
   } catch {
     // A runtime resolution may name a profile scope before that directory is materialized.
-    return resolve(path)
+    resolved = resolve(path)
   }
+  cache?.set(path, resolved)
+  return resolved
 }
 
-function prefixes(path: string): readonly string[] {
+function prefixes(path: string, canonical?: string, cache?: Map<string, string>): readonly string[] {
   const configured = resolve(path) + sep
-  const canonical = canonicalPath(path) + sep
-  return canonical === configured ? [configured] : [configured, canonical]
+  const resolvedCanonical = (canonical ?? canonicalPath(path, cache)) + sep
+  return resolvedCanonical === configured ? [configured] : [configured, resolvedCanonical]
 }
 
 function compileResolution(resolution: RuntimeResolution): CompiledResolution {
+  const realCache = new Map<string, string>()
+  const compiledEntries = resolution.entries.map(entry => ({
+    ...entry,
+    realDir: canonicalPath(entry.packageDir, realCache),
+  }))
   return {
-    entries: new Map(resolution.entries.map(entry => [entry.name, { ...entry, realDir: canonicalPath(entry.packageDir) }])),
+    entries: new Map(compiledEntries.map(entry => [entry.name, entry])),
     bundlePlugins: new Map((resolution.bundlePlugins ?? []).map(plugin => [plugin.name, plugin.bundleDir])),
     profilesDir: resolution.profilesDir,
     profileDir: resolution.profileDir,
-    profilePaths: prefixes(resolution.profilesDir),
-    profile: resolution.profileDir === undefined ? [] : prefixes(resolution.profileDir),
-    installationPaths: [...new Set(resolution.entries
+    profilePaths: prefixes(resolution.profilesDir, undefined, realCache),
+    profile: resolution.profileDir === undefined ? [] : prefixes(resolution.profileDir, undefined, realCache),
+    installationPaths: [...new Set(compiledEntries
       .filter(entry => entry.scope === 'installation')
-      .flatMap(entry => prefixes(entry.packageDir)))],
-    linkedPaths: resolution.linkedRoots.flatMap(root => prefixes(root.realPath)),
+      .flatMap(entry => prefixes(entry.packageDir, entry.realDir)))],
+    linkedPaths: resolution.linkedRoots.flatMap(root => prefixes(root.realPath, undefined, realCache)),
     localPackageNames: new Set(resolution.localPackageNames),
     esmRoutes: new Map(),
     cjsRoutes: new Map(),

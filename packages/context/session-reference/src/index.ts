@@ -49,6 +49,7 @@ export { SESSION_REFERENCE_SCHEME, encodeSessionReferenceUri, formatSessionRefer
 export { decodeSessionReferenceUri, parseSessionReferenceText } from './uri.ts'
 
 const DEFAULT_REFERENCE_CONTEXT_FRACTION = 0.2
+const LISTED_CACHE_TTL_MS = 3_000
 
 const PROMPT_PREFIX = `## Referenced sessions
 
@@ -111,6 +112,8 @@ export class SessionReferenceResolver extends TypertRemoteService {
   private readonly config: Required<Omit<Config, 'maxReferenceBytes'>> & { maxReferenceBytes: number | undefined }
   /** The latest candidate search index; each discovery call updates it with the complete current list. */
   private candidateIndex: TextSearchIndex<LabelledCandidate> | undefined
+  /** Short-lived cache of raw session records so keystroke-rate `@` filtering avoids repeating full directory scans. */
+  private listedRecordsCache: { readonly expiresAt: number; readonly records: readonly SessionRecord[] } | undefined
 
   constructor(ctx: Context, config: Config = {}) {
     super(ctx, 'sessionReferenceResolver')
@@ -141,6 +144,8 @@ export class SessionReferenceResolver extends TypertRemoteService {
         'SESSION_REFERENCE_INVALID_CONFIG',
       )
     }
+    ctx.on('session/created', () => { this.listedRecordsCache = undefined })
+    ctx.on('session/disposed', () => { this.listedRecordsCache = undefined })
     ctx.on('agent/pre-step', async ({ agent, signal, modelSelection }, next): Promise<PreStepDecision> => {
       const decision = await next()
       if (decision.kind === 'reject') return decision
@@ -218,7 +223,15 @@ export class SessionReferenceResolver extends TypertRemoteService {
     }
     const targetCwd = agent.session.header.cwd
     assertNotCancelled(signal)
-    const records = (await settleWithCancellation(this.ctx.sessionQuery.listSessions(signal), signal))
+    const now = Date.now()
+    const cached = query !== '' && this.listedRecordsCache !== undefined && this.listedRecordsCache.expiresAt > now
+      ? this.listedRecordsCache.records
+      : undefined
+    const allRecords = cached ?? await settleWithCancellation(this.ctx.sessionQuery.listSessions(signal), signal)
+    if (cached === undefined) {
+      this.listedRecordsCache = { expiresAt: Date.now() + LISTED_CACHE_TTL_MS, records: allRecords }
+    }
+    const records = allRecords
       .filter(record => record.header.id !== agent.id)
       .map(record => ({ record }))
     const labelled = this.projectedLabels(records)

@@ -107,7 +107,7 @@ export const JsonlCompressionSchema: z<JsonlCompression> = z.union([
 ]).default(DEFAULT_COMPRESSION)
 
 /** Default maximum listing filesystem operations in flight per backend. */
-const DEFAULT_LIST_CONCURRENCY = 3
+const DEFAULT_LIST_CONCURRENCY = 16
 
 /** Plugin config for the JSONL backend's root, physical encoding, and listing concurrency. */
 export interface Config {
@@ -124,7 +124,7 @@ export interface Config {
   /**
    * Maximum directory, header, and stat reads in flight across all concurrent
    * listings of this backend (`list()`, the root encoding check, and historical
-   * fingerprints). Defaults to 3.
+   * fingerprints). Defaults to 16.
    */
   listConcurrency?: number
 }

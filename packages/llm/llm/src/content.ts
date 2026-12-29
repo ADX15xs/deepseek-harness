@@ -435,8 +435,12 @@ export function projectToolUpdates(
 
   const unchanged = projectedMessages.length === messages.length
     && projectedMessages.every((message, index) => message === messages[index])
+  const projectedTools = [...declarations.values()]
+  const toolsUnchanged = tools !== undefined
+    && projectedTools.length === tools.length
+    && projectedTools.every((tool, index) => tool === tools[index])
   return {
     messages: unchanged ? messages : projectedMessages,
-    tools: [...declarations.values()],
+    tools: toolsUnchanged ? tools : projectedTools,
   }
 }

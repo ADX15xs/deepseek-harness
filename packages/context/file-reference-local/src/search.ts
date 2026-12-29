@@ -73,10 +73,25 @@ export type WorkspaceReader = (request: WorkspaceReadRequest, signal: AbortSigna
  */
 export const readLocalWorkspace: WorkspaceReader = (request, signal) => listWorkspaceEntries(request, { fs, path, signal })
 
-interface IndexedPath extends FileReferenceCandidate {}
+interface IndexedPath extends FileReferenceCandidate {
+  readonly pathLower: string
+  readonly nameLower: string
+  readonly hasHiddenSegment: boolean
+}
+
+function indexPath(candidate: FileReferenceCandidate): IndexedPath {
+  const pathLower = candidate.path.toLowerCase()
+  const nameLower = pathLower.slice(pathLower.lastIndexOf('/') + 1)
+  const hasHiddenSegment = candidate.path.startsWith('.') || candidate.path.includes('/.')
+  return { ...candidate, pathLower, nameLower, hasHiddenSegment }
+}
+
+function toCandidate(entry: IndexedPath): FileReferenceCandidate {
+  return { kind: entry.kind, path: entry.path }
+}
 
 interface RankedPath {
-  candidate: FileReferenceCandidate
+  candidate: IndexedPath
   score: number
 }
 
@@ -140,8 +155,9 @@ export class WorkspaceFileSearch {
       return this.listDirectory(directory, fragment, signal)
     }
     const indexed = await this.indexFor(signal)
+    const showHidden = query.startsWith('.') || query.includes('/.')
     return rankCandidates(
-      indexed.filter(candidate => visibleForGlobalQuery(candidate.path, query)),
+      showHidden ? indexed : indexed.filter(candidate => !candidate.hasHiddenSegment),
       query,
       this.config.maxResults,
     )
@@ -198,14 +214,15 @@ export class WorkspaceFileSearch {
       excludedDirectories: this.config.excludedDirectories,
     }, this.lifetime.signal).then(
       (entries) => {
+        const indexed = entries.map(indexPath)
         /* v8 ignore next -- disposal aborts this traversal, so it reaches the
          * rejection handler instead; the guard only covers a scan that finished
          * its last directory in the instant before the abort landed, and must
          * not hand a disposed index its entries back. */
-        if (this.lifetime.signal.aborted) return entries
+        if (this.lifetime.signal.aborted) return indexed
         this.generation = undefined
-        this.settled = { entries, startedAt }
-        return entries
+        this.settled = { entries: indexed, startedAt }
+        return indexed
       },
       (error: unknown) => {
         /* v8 ignore next -- dispose clears `generation` synchronously; this only protects an unexpected scan failure */
@@ -229,38 +246,32 @@ export class WorkspaceFileSearch {
       hidden: fragment.startsWith('.'),
       excludedDirectories: this.config.excludedDirectories,
     }, AbortSignal.any([signal, this.lifetime.signal]))
-    return rankCandidates(entries, fragment, this.config.maxResults)
+    return rankCandidates(entries.map(indexPath), fragment, this.config.maxResults)
   }
 }
 
-function visibleForGlobalQuery(path: string, query: string): boolean {
-  if (query.startsWith('.') || query.includes('/.')) return true
-  return !path.split('/').some(segment => segment.startsWith('.'))
-}
-
 function rankCandidates(
-  candidates: readonly FileReferenceCandidate[],
+  candidates: readonly IndexedPath[],
   query: string,
   limit: number,
 ): FileReferenceCandidate[] {
+  const needle = query.toLowerCase()
   const ranked: RankedPath[] = []
   for (const candidate of candidates) {
-    const score = scoreCandidate(candidate, query)
+    const score = scoreCandidate(candidate, needle)
     if (score !== undefined) ranked.push({ candidate, score })
   }
   ranked.sort((left, right) =>
     right.score - left.score
     || kindRank(left.candidate.kind) - kindRank(right.candidate.kind)
-    || (query === '' ? 0 : left.candidate.path.length - right.candidate.path.length)
+    || (needle === '' ? 0 : left.candidate.path.length - right.candidate.path.length)
     || compareText(left.candidate.path, right.candidate.path))
-  return ranked.slice(0, limit).map(entry => entry.candidate)
+  return ranked.slice(0, limit).map(entry => toCandidate(entry.candidate))
 }
 
-function scoreCandidate(candidate: FileReferenceCandidate, query: string): number | undefined {
-  if (query === '') return 0
-  const path = candidate.path.toLowerCase()
-  const name = path.slice(path.lastIndexOf('/') + 1)
-  const needle = query.toLowerCase()
+function scoreCandidate(candidate: IndexedPath, needle: string): number | undefined {
+  if (needle === '') return 0
+  const { pathLower: path, nameLower: name } = candidate
   const directoryBonus = candidate.kind === 'directory' ? 25 : 0
   if (name === needle) return 1_000 + directoryBonus
   if (name.startsWith(needle)) return 900 + directoryBonus

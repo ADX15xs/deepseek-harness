@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller/default-workspace'
@@ -6,29 +6,25 @@ import type { ConversationContentProps, ConversationViewsProps, InputZone } from
 import { HeroShell, WorkspaceChip, workspaceLabel } from './EmptyHero.tsx'
 import css from './ConversationRoot.module.css'
 
-function ConversationSessionView({ renderSlot }: ConversationViewsProps) {
+const ConversationSessionView = memo(function ConversationSessionView({ renderSlot }: ConversationViewsProps) {
   return renderSlot('conversation.session', {})
-}
+})
 
 function NoConversationWidthControls() {
   return null
 }
 
 /**
- * Render the shared Conversation body and its occurrence-selected local Components.
- * @param props - Factory input, standard Session sources, and Conversation seats.
- * @returns the Conversation view, Composer, and optional width controls.
+ * Composer seat owning input, session-status, workspace, and picker subscriptions so
+ * typing and workspace updates do not re-render the Conversation transcript subtree.
  */
-export function ConversationContent(props: ConversationContentProps) {
+const ConversationComposerSeat = memo(function ConversationComposerSeat(props: ConversationContentProps) {
   const {
-    sessionId, phase, hero, useSession, useSessions, useSessionStatus,
+    sessionId, hero, useSession, useSessions, useSessionStatus,
     useWorkspaces, useInput, useComposerBlock, useWorkspaceMark, renderSlot, renderSlotChain,
-    moveDraft, t, useFactorySlot,
+    moveDraft, t,
   } = props
   const session = useSession(snapshot => snapshot)
-  const Views = useFactorySlot('views', ConversationSessionView)
-  const WidthControls = useFactorySlot('widthControls', NoConversationWidthControls)
-  const [body, setBody] = useState<HTMLDivElement | null>(null)
   const pendingInteraction = useSessionStatus(snapshot =>
     sessionId === undefined ? undefined : snapshot.get(sessionId)?.pendingInteraction)
   const inputState = useInput(s => s)
@@ -193,11 +189,23 @@ export function ConversationContent(props: ConversationContentProps) {
   // only `.composerStack`: overlay:true renders those as siblings, and sticky
   // on the fallback alone would leave a business-owned takeover at the content
   // end off-screen when the user is not pinned to the floor.
-  const composerSeat = (
+  return (
     <div ref={seatResizeRef} className={css.composerSeat} data-composer-seat="" data-conversation-region="composer">
       {composer}
     </div>
   )
+})
+
+/**
+ * Render the shared Conversation body and its occurrence-selected local Components.
+ * @param props - Factory input, standard Session sources, and Conversation seats.
+ * @returns the Conversation view, Composer, and optional width controls.
+ */
+export function ConversationContent(props: ConversationContentProps) {
+  const { sessionId, phase, hero, renderSlot, useFactorySlot } = props
+  const Views = useFactorySlot('views', ConversationSessionView)
+  const WidthControls = useFactorySlot('widthControls', NoConversationWidthControls)
+  const [body, setBody] = useState<HTMLDivElement | null>(null)
 
   return (
     <div
@@ -214,7 +222,7 @@ export function ConversationContent(props: ConversationContentProps) {
         children: (
           <div className={css.scrollBody} data-conversation-scroll="">
             {sessionId === undefined ? null : <Views />}
-            {composerSeat}
+            <ConversationComposerSeat {...props} />
           </div>
         ),
       })}

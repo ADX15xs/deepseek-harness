@@ -170,7 +170,11 @@ class TurnGroups {
     // Re-emitting an extended tail group replaces that group's entry; an
     // assistant-step head keeps its group entry beside its own response row.
     const emit = (key: NodeKey, entry: RenderEntry): void => {
-      const installed = roots.get(key) ?? []
+      const installed = roots.get(key)
+      if (installed === undefined || installed.length === 0) {
+        roots.set(key, [entry])
+        return
+      }
       const part = 'groupPart' in entry ? entry.groupPart ?? null : null
       const next = installed.filter(item =>
         item.kind !== entry.kind || item.key !== entry.key

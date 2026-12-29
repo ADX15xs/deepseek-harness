@@ -6,24 +6,150 @@ import { parseArgs } from "node:util"
 /**
  * Build a patched app.asar for the installed DeepSeek Harness.
  *
- * Replaces only the two client bundles the perf patch touches, leaving every
- * other archive entry byte-identical. The build is not reproducible (CSS module
- * class names are randomized per build), so a whole-archive rebuild would
- * introduce thousands of unrelated changes; this keeps the diff to two files.
+ * Replaces only the perf-patched bundles (Desktop main, Host libs, and Client
+ * bundles), leaving every other archive entry byte-identical. The build is not
+ * reproducible (CSS module class names are randomized per build), so a
+ * whole-archive rebuild would introduce thousands of unrelated changes.
  *
- * Run "pnpm run build:artifacts" in the repo first.
+ * Run "pnpm run build:artifacts" first (and build @deepseek-ai/dsh-desktop if
+ * updating lib/main.js).
  */
 
 const REPLACEMENTS = [
   {
+    archivePath: "lib/main.js",
+    builtPath: "apps/desktop/lib/main.js",
+    markers: ["accept-encoding", "identity", "public, max-age=31536000, immutable"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js",
+    builtPath: "packages/boot/app-boot/lib/index.js",
+    markers: ["fastRealpath", "realCache", "return pkg.manifest"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-host-directory-picker-auto/lib/index.js",
+    builtPath: "packages/host/directory-picker-auto/lib/index.js",
+    markers: ["linuxChooser: process.platform"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-llm/lib/index.js",
+    builtPath: "packages/llm/llm/lib/index.js",
+    markers: ["toolsUnchanged"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-llm/lib/types/content.js",
+    builtPath: "packages/llm/llm/lib/types/content.js",
+    markers: ["toolsUnchanged"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-util-values/lib/index.js",
+    builtPath: "packages/util/values/lib/index.js",
+    markers: ["deeplyFrozenObjects"],
+  },
+  {
+    archivePath: "node_modules/@deepseek-ai/dsh-util-values/lib/index.js",
+    builtPath: "packages/util/values/lib/index.js",
+    markers: ["deeplyFrozenObjects"],
+  },
+  {
+    archivePath: "node_modules/@deepseek-ai/dsh-util-values/lib/types/index.js",
+    builtPath: "packages/util/values/lib/types/index.js",
+    markers: ["deeplyFrozenObjects"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-session-data/lib/index.js",
+    builtPath: "packages/core/session-data/lib/index.js",
+    markers: ["decodedCache"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-session-projection/lib/index.js",
+    builtPath: "packages/session/session-projection/lib/index.js",
+    markers: ["viewCache", "nullView"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-session-projection-cache/lib/index.js",
+    builtPath: "packages/session/session-projection-cache/lib/index.js",
+    markers: ["putDetached"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js",
+    builtPath: "packages/attachment/attachment-local/lib/index.js",
+    markers: ["knownAlpha", "tryReadCachedRequestImage"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-skill-filesystem/lib/index.js",
+    builtPath: "packages/skill/skill-filesystem/lib/index.js",
+    markers: ["normalizedTarget"],
+  },
+  {
     archivePath: "dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js",
     builtPath: "packages/client/ui-chat/lib/client.js",
-    markers: ["data-chat-head-spacer", "orderMaxAnchor", "appendedKeys", "maxAnchorOf", "appendPlan"],
+    markers: ["data-chat-head-spacer", "orderMaxAnchor", "appendedKeys", "maxAnchorOf", "appendPlan", "trimHead", "MOUNT_LIVE_TRIM_THRESHOLD"],
   },
   {
     archivePath: "dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js",
     builtPath: "packages/client/ui-conversation/lib/client.js",
-    markers: ["locationAgnosticUpdate", "restructureTurns", "scopedSeqsByTurn"],
+    markers: ["locationAgnosticUpdate", "restructureTurns", "scopedSeqsByTurn", "ConversationComposerSeat", "transientsByAttempt"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-client-ui-tool/lib/client.js",
+    builtPath: "packages/client/ui-tool/lib/client.js",
+    markers: ["deriveAutoReviewDenial(call.block)!==null"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js",
+    builtPath: "packages/session/session-persistence-jsonl/lib/index.js",
+    markers: ["DEFAULT_LIST_CONCURRENCY = 16"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-session-reference/lib/index.js",
+    builtPath: "packages/context/session-reference/lib/index.js",
+    markers: ["listedRecordsCache", "LISTED_CACHE_TTL_MS"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-session-reference/lib/types/index.js",
+    builtPath: "packages/context/session-reference/lib/types/index.js",
+    markers: ["listedRecordsCache", "LISTED_CACHE_TTL_MS"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-file-reference-local/lib/index.js",
+    builtPath: "packages/context/file-reference-local/lib/index.js",
+    markers: ["READ_ONLY_FILE_SEARCH_TOOLS", "hasHiddenSegment", "toolCallNames", "indexPath"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-session-search-sqlite/lib/index.js",
+    builtPath: "packages/session-search/session-search-sqlite/lib/index.js",
+    markers: ["PRAGMA cache_size = -32768", "LIST_STATES_SQL", "hashEventsAsync", "BATCH_DOC_TEXTS_SQL", "BATCH_TITLE_TEXTS_SQL", "prepareSql"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-api-session-controller/lib/client.js",
+    builtPath: "packages/api/session-controller/lib/client.js",
+    markers: ["hasTransients", "appendToRope", "APPEND_LEAF_CAPACITY", "makeSealedLeaf"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-api-session-controller/lib/types/client/contract/events.js",
+    builtPath: "packages/api/session-controller/lib/types/client/contract/events.js",
+    markers: ["hasTransients", "appendToRope", "APPEND_LEAF_CAPACITY", "makeSealedLeaf"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-compaction-basic/lib/index.js",
+    builtPath: "packages/compaction/compaction-basic/lib/index.js",
+    markers: ["compactionEntryStateCache", "measureTotalTokens"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-token-meter/lib/index.js",
+    builtPath: "packages/llm/token-meter/lib/index.js",
+    markers: ["measureTotalTokens", "priceSurfaceTotal"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-token-meter/lib/types/index.js",
+    builtPath: "packages/llm/token-meter/lib/types/index.js",
+    markers: ["measureTotalTokens", "priceSurfaceTotal"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-token-meter/lib/types/route-pricing.js",
+    builtPath: "packages/llm/token-meter/lib/types/route-pricing.js",
+    markers: ["priceSurfaceTotal"],
   },
 ]
 

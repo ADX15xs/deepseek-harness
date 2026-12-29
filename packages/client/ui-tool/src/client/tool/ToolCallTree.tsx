@@ -6,7 +6,7 @@ import { DisclosureRow, IconEllipsisOutlineRegular } from '@deepseek-ai/dsh-clie
 import type { ToolCallOwnerProps, ToolCallPhaseProps, ToolTreeProps } from '../contract/slots.ts'
 import { ProgramCallRow } from './components/ProgramCallRow.tsx'
 import { toolFileTarget } from './file-menu.ts'
-import { classifyTool, toolRowModel } from './models/tool-call-model.ts'
+import { classifyTool, deriveAutoReviewDenial } from './models/tool-call-model.ts'
 import { GenericToolCard } from './toolviews/GenericToolCard.tsx'
 import css from './ToolCallTree.module.css'
 
@@ -41,10 +41,7 @@ const ToolCall = memo(function ToolCall({
     useDisclosure,
     inspect: inspectCall === undefined ? undefined : () => { inspectCall(callId) },
   }), [callId, toolName, call, openFile, cwd, home, loadImage, inspectCall, useDisclosure])
-  const autoReviewDenied = useMemo(
-    () => call.phase === 'result' && toolRowModel(toolName, call.block).autoReviewDenial !== null,
-    [toolName, call],
-  )
+  const autoReviewDenied = call.phase === 'result' && deriveAutoReviewDenial(call.block) !== null
   return autoReviewDenied
     ? renderFallback(owner)
     : renderSlot('tool.call.toolview', owner, {

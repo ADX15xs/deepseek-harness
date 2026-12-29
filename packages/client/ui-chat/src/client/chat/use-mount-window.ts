@@ -21,6 +21,8 @@ export interface MountWindow {
 const MOUNT_MARGIN = 40
 /** Rows kept mounted when the window first opens at the tail. */
 const MOUNT_MINIMUM = 80
+/** Live tail-following window size above which older head rows are trimmed back to {@link MOUNT_MINIMUM}. */
+export const MOUNT_LIVE_TRIM_THRESHOLD = 160
 /** Height assumed for a row never yet measured, in pixels. */
 const ROW_HEIGHT_DEFAULT = 140
 
@@ -64,6 +66,8 @@ export function useMountWindow(total: number, prependShift = 0): {
   readonly widenHead: () => void
   /** Widen the window so the row at the given index is mounted with margin. */
   readonly ensureMounted: (index: number) => void
+  /** Trim unviewed head rows back to the tail minimum when the live window grows past the trim threshold. */
+  readonly trimHead: () => void
   /** Last known row heights for spacer estimates. */
   readonly heights: RowHeightCache
 } {
@@ -101,7 +105,14 @@ export function useMountWindow(total: number, prependShift = 0): {
       }
     })
   }, [total])
-  return useMemo(() => ({ window, widenHead, ensureMounted, heights }), [window, widenHead, ensureMounted, heights])
+  const trimHead = useCallback(() => {
+    setWindow((previous) => {
+      if (previous.end - previous.start <= MOUNT_LIVE_TRIM_THRESHOLD) return previous
+      const nextStart = Math.max(previous.start, previous.end - MOUNT_MINIMUM)
+      return nextStart === previous.start ? previous : { start: nextStart, end: previous.end }
+    })
+  }, [])
+  return useMemo(() => ({ window, widenHead, ensureMounted, trimHead, heights }), [window, widenHead, ensureMounted, trimHead, heights])
 }
 
 /**
