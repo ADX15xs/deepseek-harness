@@ -10,6 +10,7 @@
 
 - [脚本做什么](#what-the-scripts-do)
 - [Rebase 并发布新版本](#rebase-and-release-a-new-version)
+- [复用仓库 skill 与门禁](#reuse-repo-skills-and-gates)
 - [验证注入结果](#verify-the-injected-archive)
 - [为回归与注入审计 rebase](#audit-the-rebase-for-regressions-and-injection)
 - [注意事项](#pitfalls)
@@ -44,6 +45,24 @@
 
 6. 关闭所有 DeepSeek Harness 进程（包括托盘图标），然后用新归档路径和安装目录运行安装脚本。脚本里的默认 `InstallDir` 只是本机方便值，要传实际目录。
 7. 重新打开宿主并验证（见下一节）。
+
+<a id="reuse-repo-skills-and-gates"></a>
+
+## 复用仓库 skill 与门禁
+
+本说明只放 asar 补丁独有的东西；通用规则交给仓库已有的 owner，不在这里重写：
+
+| 步骤 | 用的现有资产 |
+|---|---|
+| 列改动范围 | `pnpm --silent run change-scope --base <上游 tag>`（输出 JSON 路径清单）；`git range-diff` |
+| 选最少检查 | [dsh-pre-push-checks](../../.agents/skills/dsh-pre-push-checks/SKILL.md) |
+| 性能测量与基准 | [dsh-speed-up-perf](../../.agents/skills/dsh-speed-up-perf/SKILL.md) |
+| 并发/超时/内存失败判读 | [dsh-ci-test-reliability](../../.agents/skills/dsh-ci-test-reliability/SKILL.md) |
+| rebase 后审查 | [dsh-code-review](../../.agents/skills/dsh-code-review/SKILL.md) |
+| 改说明文档 | [dsh-doc-writing](../../.agents/skills/dsh-doc-writing/SKILL.md)；`pnpm run test:docs` |
+| 源码/构建门禁 | `pnpm run typecheck`、`pnpm run build:artifacts`、`pnpm run build:check` |
+
+这些 skill 覆盖的是「怎么测、怎么选检查、怎么审」，不覆盖 asar 注入与标记清单本身；那部分在本说明里。仓库里目前还没有针对 `tools/desktop-asar-patch/` 两个脚本的 spec 或门禁，验证靠本说明的审计步骤。
 
 <a id="verify-the-injected-archive"></a>
 

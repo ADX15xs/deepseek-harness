@@ -10,6 +10,7 @@ The installed Desktop host runs the built `app.asar`, not the checkout, so sourc
 
 - [What the scripts do](#what-the-scripts-do)
 - [Rebase and release a new version](#rebase-and-release-a-new-version)
+- [Reuse repository skills and gates](#reuse-repo-skills-and-gates)
 - [Verify the injected archive](#verify-the-injected-archive)
 - [Audit the rebase for regressions and injection](#audit-the-rebase-for-regressions-and-injection)
 - [Pitfalls](#pitfalls)
@@ -44,6 +45,24 @@ Both scripts verify by symbol, not by hash, because hashes differ across machine
 
 6. Close every DeepSeek Harness process (including the tray icon), then run the installer with the new archive path and the installation directory. The default `InstallDir` in the script is only a machine convenience; pass the actual directory.
 7. Reopen the host and verify (next section).
+
+<a id="reuse-repo-skills-and-gates"></a>
+
+## Reuse repository skills and gates
+
+This guide owns only the asar-patch-specific parts; general rules stay with their repository owners:
+
+| Step | Existing asset |
+|---|---|
+| List the change scope | `pnpm --silent run change-scope --base <upstream tag>` (JSON path list); `git range-diff` |
+| Select the smallest checks | [dsh-pre-push-checks](../../.agents/skills/dsh-pre-push-checks/SKILL.md) |
+| Performance measurement and benchmarks | [dsh-speed-up-perf](../../.agents/skills/dsh-speed-up-perf/SKILL.md) |
+| Concurrency, timeout, and memory failure triage | [dsh-ci-test-reliability](../../.agents/skills/dsh-ci-test-reliability/SKILL.md) |
+| Review after the rebase | [dsh-code-review](../../.agents/skills/dsh-code-review/SKILL.md) |
+| Edit documentation | [dsh-doc-writing](../../.agents/skills/dsh-doc-writing/SKILL.md); `pnpm run test:docs` |
+| Source and build gates | `pnpm run typecheck`, `pnpm run build:artifacts`, `pnpm run build:check` |
+
+Those skills cover how to measure, which checks to select, and how to review; they do not cover asar injection or the marker lists. The repository has no spec or gate for the two scripts in `tools/desktop-asar-patch/` yet; verification is the audit in this guide.
 
 <a id="verify-the-injected-archive"></a>
 

@@ -9,14 +9,17 @@
   en: 69631e092799bdd5
   zh: bab7743a8d77dbd5
 /desktop-app-asar-performance-patch/table-of-contents:
-  en: 797fa69973ffa0b8
-  zh: c3a45368e7949c1e
+  en: 85c2016eeb1ce65f
+  zh: 35257625c05f9572
 /desktop-app-asar-performance-patch/what-the-scripts-do:
   en: 017bd989577a7c80
   zh: 44532649384216ce
 /desktop-app-asar-performance-patch/rebase-and-release-a-new-version:
-  en: 40cf36b98f71ea27
-  zh: 681deb81fc15e951
+  en: b16e5ee32c844d81
+  zh: 7f7f4e618a1ddadf
+/desktop-app-asar-performance-patch/reuse-repository-skills-and-gates:
+  en: d5d2ff6723d8c240
+  zh: 1f885ea1ceae3c92
 /desktop-app-asar-performance-patch/verify-the-injected-archive:
   en: 5d1e60834d234c32
   zh: 78c275f2834830a7
