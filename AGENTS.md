@@ -28,6 +28,7 @@ benchmarks/  Performance gates (benchmarks/AGENTS.md)
 .agents/     Agent workflows and notes (.agents/notes/README.md)
 docs/        Documentation (docs/AGENTS.md)
 scripts/     Gates and generators (scripts/AGENTS.md)
+tools/       Desktop asar patch tooling (tools/desktop-asar-patch/README.zh.md)
 website/     VitePress documentation projection (website/AGENTS.md)
 ```
 
