@@ -1,0 +1,31 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write tools/desktop-asar-patch/README.md
+/desktop-app-asar-performance-patch:
+  en: f1d8552c578210dd
+  zh: a0ec2ada3b3bce6a
+/desktop-app-asar-performance-patch/summary:
+  en: 69631e092799bdd5
+  zh: bab7743a8d77dbd5
+/desktop-app-asar-performance-patch/table-of-contents:
+  en: 797fa69973ffa0b8
+  zh: c3a45368e7949c1e
+/desktop-app-asar-performance-patch/what-the-scripts-do:
+  en: 017bd989577a7c80
+  zh: 44532649384216ce
+/desktop-app-asar-performance-patch/rebase-and-release-a-new-version:
+  en: 40cf36b98f71ea27
+  zh: 681deb81fc15e951
+/desktop-app-asar-performance-patch/verify-the-injected-archive:
+  en: 5d1e60834d234c32
+  zh: 78c275f2834830a7
+/desktop-app-asar-performance-patch/audit-the-rebase-for-regressions-and-injection:
+  en: 56d955784d59fa57
+  zh: 449e9891bef90421
+/desktop-app-asar-performance-patch/pitfalls:
+  en: 997c466511257591
+  zh: 521461618eb7c692
+/desktop-app-asar-performance-patch/dev-note:
+  en: 61ca3e8722984945
+  zh: a8d1eb0f0efb5523
