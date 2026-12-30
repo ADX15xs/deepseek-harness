@@ -30,6 +30,12 @@ export class SessionAssistantStreamAccumulator {
   private snapshotValue: SessionAssistantStreamBaseline = EMPTY_BASELINE
   private dirty = false
 
+  /** Drop active attempt state and any cached snapshot retaining it. */
+  private clearAttempt(): void {
+    this.activeAttempt = undefined
+    this.snapshotValue = EMPTY_BASELINE
+  }
+
   /**
    * Fold one trusted frame from the current attached Agent lifecycle.
    * @param frame - next dense process-local Assistant frame.
@@ -37,11 +43,11 @@ export class SessionAssistantStreamAccumulator {
    */
   accept(frame: AssistantStreamFrame, durableCursor: SessionSeqCursor): void {
     if (frame.type === 'start' && frame.revision === 1 && this.revision !== 0) {
-      this.activeAttempt = undefined
+      this.clearAttempt()
       this.revision = 0
     }
     if (frame.revision !== this.revision + 1) {
-      this.activeAttempt = undefined
+      this.clearAttempt()
       this.revision = frame.revision
       this.dirty = true
       return
@@ -63,7 +69,7 @@ export class SessionAssistantStreamAccumulator {
         if (attempt === undefined
           || attempt.attemptId !== frame.attemptId
           || frame.index !== attempt.nextIndex) {
-          this.activeAttempt = undefined
+          this.clearAttempt()
           break
         }
         attempt.stream.push({ time: frame.time, chunk: frame.chunk })
@@ -71,7 +77,7 @@ export class SessionAssistantStreamAccumulator {
         break
       }
       case 'end':
-        this.activeAttempt = undefined
+        this.clearAttempt()
         break
     }
     this.dirty = true

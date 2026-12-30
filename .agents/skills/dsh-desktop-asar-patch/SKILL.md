@@ -11,7 +11,7 @@ Read [the guide](../../../tools/desktop-asar-patch/README.zh.md) first; it owns 
 
 - `tools/desktop-asar-patch/build-patched-asar.mjs` writes a new archive replacing only the entries in its `REPLACEMENTS` list (every other entry is copied byte for byte; the build is not reproducible).
 - `tools/desktop-asar-patch/install-patched-asar.ps1` verifies markers, stops while the host is running, backs up, swaps, rechecks and rolls back on failure.
-- `REPLACEMENTS` and the installer's `$markerSpecs` list the same archive entries and must stay in sync (currently 43 entries). When a patch adds or removes a bundle, update both.
+- `REPLACEMENTS` and the installer's `$markerSpecs` list the same archive entries and must stay in sync (currently 45 entries). When a patch adds or removes a bundle, update both.
 - Never pass an asar path as `--out`: the build script writes exactly that file. Never overwrite the installed `app.asar` while the host runs.
 
 ## Verify after installing

@@ -84,6 +84,12 @@ export type { JsonlCompression } from './format.ts'
  * log, so the memo only needs the sessions in flight between those steps.
  */
 const COLD_LOG_MEMO_MAX_ENTRIES = 2
+/**
+ * Internal decoded-byte ceiling for `coldLogMemo`: keep small/normal handoff
+ * logs resident between observation and resume, while refusing to pin huge
+ * logs (such as sessions with embedded base64 images) in RAM.
+ */
+const COLD_LOG_MEMO_MAX_BYTES = 16 * 1024 * 1024
 
 const DEFAULT_COMPRESSION: JsonlCompression = 'zstd'
 /**
@@ -148,6 +154,8 @@ interface StoredLogBase extends FrozenStoredEvents {
   readonly recoveredTail: SessionEvent[]
   /** Exact fork-inherited prefix length stored in the header line. */
   readonly inheritedEventCount: SessionLogOffsetType
+  /** Decoded plaintext bytes represented by this log (`0` for prepared historical logs). */
+  readonly decodedBytes: number
   readonly revision: PersistenceRevision
 }
 
@@ -608,6 +616,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
         stored = prepared
       }
       options?.signal?.throwIfAborted()
+      this.evictOversizedMemo(id)
       return this.tracker.adopt(new JsonlSessionHandle(this, id, stored.meta, 'write', {
         cursor: stored.events.length,
         materialized: true,
@@ -858,9 +867,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
     const probe = fileRevision(await stat(selected.sourcePath, { bigint: true }))
     const memoized = this.coldLogMemo.get(id)
     if (memoized?.status === 'current' && memoized.revision === probe) {
-      this.coldLogMemo.delete(id)
-      this.coldLogMemo.set(id, memoized)
-      return memoized
+      return this.touchOrConsumeMemo(id, memoized)
     }
     const current = await readStableJsonlFile(selected.sourcePath, signal)
     return this.decodeStoredLog(
@@ -977,6 +984,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
       tornTruncateTo: undefined,
       recoveredTail: [],
       inheritedEventCount: SessionLogOffset(prepared.artifact.inheritedEventCount),
+      decodedBytes: 0,
       revision: fileRevision(prepared.sourceIdentity),
       publication: { source: selected, value: prepared },
     }
@@ -1003,6 +1011,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
       tornTruncateTo: stored.tornTruncateTo,
       recoveredTail: stored.recoveredTail,
       inheritedEventCount: stored.inheritedEventCount,
+      decodedBytes: stored.decodedBytes,
       revision: fileRevision(identity),
     }
     this.memoizeStoredLog(id, published)
@@ -1045,9 +1054,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
     const probe = fileRevision(await stat(path, { bigint: true }))
     const memoized = this.coldLogMemo.get(expectedId)
     if (memoized?.status === 'current' && memoized.revision === probe) {
-      this.coldLogMemo.delete(expectedId)
-      this.coldLogMemo.set(expectedId, memoized)
-      return memoized
+      return this.touchOrConsumeMemo(expectedId, memoized)
     }
     const { bytes, identity } = await readStableJsonlFile(path, signal)
     return this.decodeStoredLog(path, expectedId, bytes, fileRevision(identity), signal)
@@ -1067,6 +1074,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
       events: SessionEvent[]
       tornTruncateTo: number | undefined
       recoveredTail: SessionEvent[]
+      decodedBytes: number
     }
     try {
       if (this.compression === 'zstd') {
@@ -1083,6 +1091,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
           // A torn raw tail is one incomplete JSONL line; it holds no complete
           // record to recover.
           recoveredTail: [],
+          decodedBytes: buffer.byteLength,
         }
       }
     } catch (error: unknown) {
@@ -1113,13 +1122,34 @@ export class JsonlSessionPersistence extends SessionPersistence {
     return stored
   }
 
-  /** Insert one parsed log into the bounded handoff cache. */
+  /** Insert one parsed log into the entry- and byte-bounded handoff cache. */
   private memoizeStoredLog(id: SessionId, stored: StoredLog): void {
     this.coldLogMemo.delete(id)
     this.coldLogMemo.set(id, stored)
-    for (const oldest of this.coldLogMemo.keys()) {
-      if (this.coldLogMemo.size <= COLD_LOG_MEMO_MAX_ENTRIES) break
-      this.coldLogMemo.delete(oldest)
+    let totalBytes = 0
+    for (const entry of this.coldLogMemo.values()) totalBytes += entry.decodedBytes
+    for (const [oldestId, oldest] of this.coldLogMemo) {
+      if (this.coldLogMemo.size <= COLD_LOG_MEMO_MAX_ENTRIES
+        && (this.coldLogMemo.size <= 1 || totalBytes <= COLD_LOG_MEMO_MAX_BYTES)) break
+      this.coldLogMemo.delete(oldestId)
+      totalBytes -= oldest.decodedBytes
+    }
+  }
+
+  /** Refresh a normal memo entry, or consume an oversized one-shot handoff entry. */
+  private touchOrConsumeMemo(id: SessionId, memoized: CurrentStoredLog): CurrentStoredLog {
+    this.coldLogMemo.delete(id)
+    if (memoized.decodedBytes <= COLD_LOG_MEMO_MAX_BYTES) {
+      this.coldLogMemo.set(id, memoized)
+    }
+    return memoized
+  }
+
+  /** Drop an oversized memo entry so unconsumed opens or write handles cannot pin it. */
+  private evictOversizedMemo(id: SessionId): void {
+    const memoized = this.coldLogMemo.get(id)
+    if (memoized?.status === 'current' && memoized.decodedBytes > COLD_LOG_MEMO_MAX_BYTES) {
+      this.coldLogMemo.delete(id)
     }
   }
 
@@ -1206,6 +1236,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
    * @param materialized - whether the session reached durable storage.
    */
   releaseHandle(handle: JsonlSessionHandle, materialized: boolean): void {
+    this.evictOversizedMemo(handle.id)
     this.tracker.release(handle, materialized)
   }
 
@@ -1244,6 +1275,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
     events: SessionEvent[]
     tornTruncateTo: number | undefined
     recoveredTail: SessionEvent[]
+    decodedBytes: number
   }> {
     signal?.throwIfAborted()
     const { frames, tornStart } = scanZstdFrames(buffer)
@@ -1260,11 +1292,13 @@ export class JsonlSessionPersistence extends SessionPersistence {
       /* v8 ignore next -- a non-empty structural frame list makes the decoder yield its first frame or throw. */
       if (headerFrame.done) throw new Error('empty or header-less Zstandard session log')
       assertZstdHeaderFrame(headerFrame.value)
+      let decodedBytes = headerFrame.value.byteLength
       const scanner = new SessionLogScanner(headerFrame.value)
 
       let remainingFrames = frames.length - 1
       for (const plaintext of decodedFrames) {
         signal?.throwIfAborted()
+        decodedBytes += plaintext.byteLength
         scanner.write(plaintext)
         remainingFrames -= 1
         if (remainingFrames > 0 && performance.now() >= yieldDeadline) {
@@ -1286,6 +1320,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
           events: prefix.events,
           tornTruncateTo: undefined,
           recoveredTail: [],
+          decodedBytes,
         }
       }
       // A torn final frame's append never resolved, but complete JSONL records
@@ -1302,6 +1337,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
         // can emit any plaintext; the complete prior frames remain recoverable.
       }
       signal?.throwIfAborted()
+      decodedBytes += recoveredPlaintext.byteLength
       scanner.write(recoveredPlaintext)
       const prefix = scanner.finish()
       return {
@@ -1310,6 +1346,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
         events: prefix.events,
         tornTruncateTo: tornStart,
         recoveredTail: prefix.events.slice(complete.eventCount),
+        decodedBytes,
       }
     } catch (error) {
       /* v8 ignore next -- decoder failure plus concurrent abort is timing-dependent */

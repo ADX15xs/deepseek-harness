@@ -104,7 +104,7 @@ const REPLACEMENTS = [
   {
     archivePath: "dsh/node_modules/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js",
     builtPath: "packages/session/session-persistence-jsonl/lib/index.js",
-    markers: ["DEFAULT_LIST_CONCURRENCY = 16"],
+    markers: ["DEFAULT_LIST_CONCURRENCY = 16", "COLD_LOG_MEMO_MAX_BYTES"],
   },
   {
     archivePath: "dsh/node_modules/@deepseek-ai/dsh-session-reference/lib/index.js",
@@ -150,6 +150,16 @@ const REPLACEMENTS = [
     archivePath: "dsh/node_modules/@deepseek-ai/dsh-session-stats/lib/types/projection.js",
     builtPath: "packages/session/session-stats/lib/types/projection.js",
     markers: ["statsViewCache", "STATS_VIEW_CACHE_LIMIT"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-api-session-controller/lib/index.js",
+    builtPath: "packages/api/session-controller/lib/index.js",
+    markers: ["clearAttempt"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-api-session-controller/lib/types/assistant-stream.js",
+    builtPath: "packages/api/session-controller/lib/types/assistant-stream.js",
+    markers: ["clearAttempt"],
   },
   {
     archivePath: "dsh/node_modules/@deepseek-ai/dsh-api-session-controller/lib/client.js",

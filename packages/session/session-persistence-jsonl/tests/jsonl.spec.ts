@@ -1,4 +1,4 @@
-import { type MessageId, createMessage } from '@deepseek-ai/dsh-llm'
+import { type MessageId, createMessage, freezeMessage } from '@deepseek-ai/dsh-llm'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
@@ -1651,6 +1651,33 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     await readAll(ctx.sessionPersistence, first.id) // re-parses after eviction
     expect(readTally.bySuffix.get(rawLogPath(root, '/work', first.id))).toBe(2)
     expect(readTally.bySuffix.get(rawLogPath(root, '/work', third.id))).toBe(1)
+  })
+
+  it('the cold-log memo does not retain logs above the decoded-byte cap', async () => {
+    const oversized = meta('memo-oversized', '/work')
+    const [start, , ...rest] = oneTurnLog()
+    const events: SessionEvent[] = [
+      start!,
+      {
+        type: 'user/message',
+        seq: SessionSeq(1),
+        time: 2,
+        data: freezeMessage({
+          id: brandString<MessageId>('memo-oversized-user'),
+          role: 'user',
+          content: [{ type: 'text', text: 'x'.repeat(17 * 1024 * 1024) }],
+          source: { kind: 'user' },
+        }),
+        surfaceOp: 'append',
+      },
+      ...rest,
+    ]
+    await writeLog(ctx.sessionPersistence, oversized, events)
+    readTally.enabled = true
+
+    await readAll(ctx.sessionPersistence, oversized.id)
+    await readAll(ctx.sessionPersistence, oversized.id)
+    expect(readTally.bySuffix.get(rawLogPath(root, '/work', oversized.id))).toBe(2)
   })
 
   it('a handle read retries once when the file revision changes during the read', async () => {

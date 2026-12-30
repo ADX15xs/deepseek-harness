@@ -54,4 +54,24 @@ describe('SessionAssistantStreamAccumulator', () => {
     }, SessionSeq(9))
     expect(accumulator.snapshot()).toEqual({ revision: 5 })
   })
+
+  it('drops the cached active-attempt snapshot immediately on end', () => {
+    const accumulator = new SessionAssistantStreamAccumulator()
+    accumulator.accept({
+      type: 'start', attemptId: brandString<LlmAttemptId>('ended'), revision: 1, turn: 1, step: 1,
+    }, SessionSeq(2))
+    accumulator.accept({
+      type: 'chunk', attemptId: brandString<LlmAttemptId>('ended'), revision: 2, index: 0,
+      time: 10, chunk: { type: 'text-delta', index: 0, text: 'payload' },
+    }, SessionSeq(2))
+    const active = accumulator.snapshot()
+    expect(Object.values(accumulator)).toContain(active)
+
+    accumulator.accept({
+      type: 'end', attemptId: brandString<LlmAttemptId>('ended'), revision: 3, index: 1,
+      outcome: { kind: 'abandoned' },
+    }, SessionSeq(3))
+    expect(Object.values(accumulator)).not.toContain(active)
+    expect(accumulator.snapshot()).toEqual({ revision: 3 })
+  })
 })
