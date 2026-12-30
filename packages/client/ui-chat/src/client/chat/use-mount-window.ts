@@ -40,6 +40,15 @@ export class RowHeightCache {
   }
 
   /**
+    * Reports whether a positive height has already been recorded for `key`.
+    * @param key - stable render key.
+    * @returns true when a measured height is cached.
+    */
+  has(key: string): boolean {
+    return this.heights.has(key)
+  }
+
+  /**
     * Sums the estimated heights of the given ordered rows.
     * @param keys - stable render keys in order.
     * @returns the summed estimated height in pixels.

@@ -4,7 +4,7 @@
  * @see [Header actions](../../../README.md#header-actions)
  */
 import {
-  type ComponentProps, type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState,
+  type ComponentProps, type CSSProperties, memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState,
 } from 'react'
 import clsx from 'clsx'
 import { WorkspaceDialogs } from './WorkspaceDialogs.tsx'
@@ -811,7 +811,7 @@ interface RemoteSearchState {
 const ARCHIVED_SEARCH: Record<ArchivedFilter, SessionSearchArchived> = { default: 'exclude', show: 'include', only: 'only' }
 
 /** Flat search body: local metadata matches plus the current Host result page. */
-function SearchResults({
+const SearchResults = memo(function SearchResults({
   useSessions,
   useSessionStatus,
   open,
@@ -851,16 +851,12 @@ function SearchResults({
     : { query, status: 'loading' as const, items: [], hasMore: false, complete: true }
   // The Session list republishes while replies run; each republish updates the
   // previous index so unchanged titles, labels, and ids keep their preparation.
-  const [built, setBuilt] = useState(() => ({
-    list, workspaces, archivedSessionIds, archivedFilter,
-    index: sessionSearchIndex(list, workspaces, archivedSessionIds, archivedFilter),
-  }))
-  let index = built.index
-  if (built.list !== list || built.workspaces !== workspaces
-    || built.archivedSessionIds !== archivedSessionIds || built.archivedFilter !== archivedFilter) {
-    index = sessionSearchIndex(list, workspaces, archivedSessionIds, archivedFilter, built.index)
-    setBuilt({ list, workspaces, archivedSessionIds, archivedFilter, index })
-  }
+  const previousIndexRef = useRef<ReturnType<typeof sessionSearchIndex> | undefined>(undefined)
+  const index = useMemo(() => {
+    const next = sessionSearchIndex(list, workspaces, archivedSessionIds, archivedFilter, previousIndexRef.current)
+    previousIndexRef.current = next
+    return next
+  }, [list, workspaces, archivedSessionIds, archivedFilter])
   const local = useMemo(() => matchSessionMetadata(index, query), [index, query])
   const results = useMemo(
     () => deriveSearchResults(local, statuses, currentRemote, resultLimit),
@@ -938,7 +934,7 @@ function SearchResults({
       </div>
     </div>
   )
-}
+})
 
 /**
  * Render the browsing region.

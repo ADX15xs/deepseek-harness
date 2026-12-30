@@ -284,6 +284,39 @@ export function buildExcerpt(
   folder: TextFolder,
 ): { snippet: string; highlights: SessionSearchHighlightSpan[] } {
   if (text === '') return { snippet: '', highlights: [] }
+  if (!folder.foldsBeyondLowercase(text)) {
+    const folded = text.toLowerCase()
+    if (folded.length === text.length) {
+      const spans: SessionSearchHighlightSpan[] = []
+      for (const { folded: term } of terms) {
+        for (let at = folded.indexOf(term); at !== -1; at = folded.indexOf(term, at + term.length)) {
+          spans.push({ start: at, end: at + term.length })
+        }
+      }
+      const all = mergeSpans(spans)
+      const total = text.length
+      if (total <= maxChars) return { snippet: text, highlights: all }
+      const focus = analyze(folded, terms)?.focus
+      const matchPoint = focus ?? all[0]?.start ?? 0
+      const fits = (start: number, end: number): boolean => end - start + (start > 0 ? 1 : 0) + (end < total ? 1 : 0) <= maxChars
+      let startPoint = Math.max(0, matchPoint - Math.floor(maxChars / 4))
+      let endPoint = Math.min(total, startPoint + maxChars)
+      while (!fits(startPoint, endPoint)) endPoint -= 1
+      if (endPoint === total) {
+        startPoint = Math.max(0, total - maxChars)
+        while (!fits(startPoint, total)) startPoint += 1
+      }
+      const prefix = startPoint > 0 ? '…' : ''
+      const suffix = endPoint < total ? '…' : ''
+      const core = text.slice(startPoint, endPoint)
+      const snippet = `${prefix}${core}${suffix}`
+      const shift = prefix.length - startPoint
+      const visible = all
+        .filter(span => span.end > startPoint && span.start < endPoint)
+        .map(span => ({ start: Math.max(startPoint, span.start) + shift, end: Math.min(endPoint, span.end) + shift }))
+      return { snippet, highlights: mergeSpans(visible) }
+    }
+  }
   const { folded, starts, ends } = folder.foldWithOffsets(text)
   const spans: SessionSearchHighlightSpan[] = []
   for (const { folded: term } of terms) {

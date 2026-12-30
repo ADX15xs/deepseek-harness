@@ -6,7 +6,7 @@ import { PartialArguments } from '@deepseek-ai/dsh-util-values'
 import type { ChatConversationViewNode, ChatNode } from '../src/client/contract/chat-nodes.ts'
 import { ChatSnapshotBuilder } from '../src/client/conversation-nodes/chat-snapshot-builder.ts'
 import { ProcessState } from '../src/client/conversation-nodes/process-groups.ts'
-import { processActivity } from '../src/client/conversation-nodes/process-activity.ts'
+import { processActivity, processActivityIncremental } from '../src/client/conversation-nodes/process-activity.ts'
 import { ConversationGroupStore } from '../../ui-conversation/src/client/conversation/group-store.ts'
 import type { ProcessGroupData } from '../src/client/contract/process-groups.ts'
 
@@ -584,5 +584,44 @@ describe('Definition-owned Chat process groups', () => {
     expect(input.appendedKeys).toBeUndefined()
     h.commit()
     expect(h.builder.groupInput().order).toEqual(['early', 'a', 'b'])
+  })
+
+  it('matches full processActivity incrementally across settled steps and streaming reasoning', () => {
+    const doneTool = (key: string, seq: number, name: string): ChatNode<'tool-call'> => ({
+      key, id: key, kind: 'tool-call', target: 'chat', anchorSeq: seq,
+      location: { kind: 'turn', turn }, visibility: 'visible',
+      data: {
+        root: {
+          kind: 'tool-result',
+          callId: key,
+          seq: seq + 1,
+          time: seq + 1,
+          callTime: seq,
+          name,
+          args: PartialArguments.EMPTY,
+          call: { name, argsRaw: '{}' },
+          content: [],
+          isError: false,
+          subCalls: [],
+        },
+      },
+    })
+    const settled = [doneTool('t1', 2, 'read'), doneTool('t2', 4, 'bash'), doneTool('t3', 6, 'read')]
+    const step1 = processActivityIncremental(settled)
+    expect(step1.summary).toEqual(processActivity(settled))
+    expect(step1.prefix.nodes).toHaveLength(3)
+
+    const runningReasoning = assistant('First paragraph\r\n  \r\n**Second** paragraph\r\n\r\n   \n\n')
+    const live = [...settled, runningReasoning]
+    const step2 = processActivityIncremental(live, step1.prefix)
+    expect(step2.summary).toEqual(processActivity(live))
+    expect(step2.summary.runningDetail).toBe('Second paragraph')
+    expect(step2.prefix.nodes).toHaveLength(3)
+
+    const runningTool = tool('t4', 10, 'grep')
+    const withTool = [...settled, runningTool]
+    const step3 = processActivityIncremental(withTool, step2.prefix)
+    expect(step3.summary).toEqual(processActivity(withTool))
+    expect(step3.summary.running).toBe('search')
   })
 })

@@ -296,9 +296,12 @@ export const ChatView = memo(function ChatView({
     const rows = Array.from(flowHost.children).filter(
       element => element instanceof HTMLElement && element.dataset.chatAnchorKey !== undefined,
     )
+    const lastIndex = flow.rows.length - 1
     for (let index = 0; index < flow.rows.length; index++) {
       const element = rows[index] as HTMLElement | undefined
-      if (element !== undefined) heights.record(chatRenderKey(flow.rows[index] as RenderEntry), element.offsetHeight)
+      if (element === undefined) continue
+      const key = chatRenderKey(flow.rows[index] as RenderEntry)
+      if (index === lastIndex || !heights.has(key)) heights.record(key, element.offsetHeight)
     }
   }, [flow.rows, heights, scroll.columnRef])
   // Rail jumps to an earlier Turn must find that Turn's anchor mounted before

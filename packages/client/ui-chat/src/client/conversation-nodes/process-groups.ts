@@ -9,7 +9,7 @@ import type { ProcessActivitySummary, ProcessGroupData } from '../contract/proce
 import { hasAssistantReplyContent } from '../contract/assistant-content.ts'
 import { isVisibleChatNode } from '../contract/chat-visibility.ts'
 import { isAtOrOutside } from '../contract/group-tree.ts'
-import { processActivity } from './process-activity.ts'
+import { processActivityIncremental, type ProcessActivityPrefix } from './process-activity.ts'
 
 type ProcessInput = ConversationGroupInput<ChatConversationViewNode>
 
@@ -59,17 +59,33 @@ function readNode(input: ProcessInput, key: NodeKey): ChatNode {
 /** One group's members and cached summary, refreshed together when its content changes. */
 class ProcessGroup {
   private nodes: readonly ChatNode[] = []
+  private activityPrefix: ProcessActivityPrefix | undefined
   snapshot: GroupSnapshot<ProcessGroupData>
 
-  constructor(readonly key: GroupKey, readonly turn: number, readonly members: readonly NodeReference[]) {
+  constructor(
+    readonly key: GroupKey,
+    readonly turn: number,
+    readonly members: readonly NodeReference[],
+    initialPrefix?: ProcessActivityPrefix,
+  ) {
+    this.activityPrefix = initialPrefix
     this.snapshot = { key, members, data: { turn, closed: false, summary: { counts: [], running: undefined, runningDetail: '' } } }
+  }
+
+  settledPrefix(): ProcessActivityPrefix | undefined {
+    return this.activityPrefix
   }
 
   refresh(input: ProcessInput, closed: boolean): void {
     const nodes = this.members.map(member => readNode(input, member.key))
     const unchanged = nodes.length === this.nodes.length && nodes.every((node, index) => node === this.nodes[index])
     const previous = this.snapshot.data
-    const activity = unchanged && previous.closed === closed ? previous.summary : processActivity(nodes)
+    let activity = previous.summary
+    if (!unchanged || previous.closed !== closed) {
+      const next = processActivityIncremental(nodes, this.activityPrefix)
+      activity = next.summary
+      this.activityPrefix = next.prefix
+    }
     const summary = closed ? { counts: activity.counts, running: undefined, runningDetail: '' } : activity
     this.nodes = nodes
     if (previous.closed !== closed || !sameSummary(previous.summary, summary)) {
@@ -188,12 +204,30 @@ class TurnGroups {
       const key = retained?.key ?? brandString<GroupKey>(JSON.stringify(['process', first.key, first.groupPart ?? null]))
       const previous = this.groups.get(key)
       const before = previous?.snapshot
-      const group = previous !== undefined && sameMembers(previous.members, pending)
-        ? previous : new ProcessGroup(key, this.turn, pending)
+      const exactMembers = previous !== undefined && sameMembers(previous.members, pending)
+      let prefixLength = 0
+      if (!exactMembers && previous !== undefined && previous.members.length < pending.length) {
+        let matches = true
+        for (let index = 0; index < previous.members.length; index++) {
+          const prevMember = previous.members[index] as NodeReference
+          const nextMember = pending[index] as NodeReference
+          if (prevMember.key !== nextMember.key || prevMember.groupPart !== nextMember.groupPart) {
+            matches = false
+            break
+          }
+        }
+        if (matches) prefixLength = previous.members.length
+      }
+      const group = exactMembers
+        ? previous
+        : new ProcessGroup(key, this.turn, pending, prefixLength > 0 ? previous?.settledPrefix() : undefined)
       group.refresh(input, closed || input.timeline.turns.get(this.turn)?.status === 'closed')
       groups.set(group.key, group)
       emit(first.key, { kind: 'group', key: group.key })
-      for (const member of pending) membership.set(member.key, group.key)
+      const memberStart = start > 0 && membership === this.membership && prefixLength > 0 ? prefixLength : 0
+      for (let index = memberStart; index < pending.length; index++) {
+        membership.set((pending[index] as NodeReference).key, group.key)
+      }
       if (group.snapshot !== before) upserts.push(group.snapshot)
       const flushed = pending
       pending = []

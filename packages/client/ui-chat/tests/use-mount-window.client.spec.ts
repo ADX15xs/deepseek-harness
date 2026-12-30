@@ -118,5 +118,15 @@ describe('RowHeightCache', () => {
     cache.record('a', 0)
     cache.record('b', -5)
     expect(cache.total(['a', 'b'])).toBe(140 + 140)
+    expect(cache.has('a')).toBe(false)
+    expect(cache.has('b')).toBe(false)
+  })
+
+  it('reports whether a positive height is cached', () => {
+    const cache = new RowHeightCache()
+    expect(cache.has('a')).toBe(false)
+    cache.record('a', 180)
+    expect(cache.has('a')).toBe(true)
+    expect(cache.has('b')).toBe(false)
   })
 })

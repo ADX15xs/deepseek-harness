@@ -90,6 +90,32 @@ function usageOutputTokens(usage: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
 }
 
+const STATS_VIEW_CACHE_LIMIT = 256
+const statsViewCache = new Map<string, SessionStatsTotals>()
+
+function statsViewOf(state: SessionStatsState): SessionStatsTotals {
+  const key = `${state.turns}:${state.steps}:${state.llmMs}:${state.toolMs}`
+    + `:${state.ttftMs}:${state.ttftSteps}:${state.decodeMs}:${state.decodeTokens}`
+  const cached = statsViewCache.get(key)
+  if (cached !== undefined) return cached
+  const view: SessionStatsTotals = Object.freeze({
+    turns: state.turns,
+    steps: state.steps,
+    llmMs: state.llmMs,
+    toolMs: state.toolMs,
+    ttftMs: state.ttftMs,
+    ttftSteps: state.ttftSteps,
+    decodeMs: state.decodeMs,
+    decodeTokens: state.decodeTokens,
+  })
+  if (statsViewCache.size >= STATS_VIEW_CACHE_LIMIT) {
+    const oldest = statsViewCache.keys().next().value
+    if (oldest !== undefined) statsViewCache.delete(oldest)
+  }
+  statsViewCache.set(key, view)
+  return view
+}
+
 /** The `sessionStats` unit registered on `ctx.sessionProjections` (exported for the unit spec). */
 export const sessionStatsProjectionDefinition = {
   key: 'sessionStats',
@@ -179,16 +205,7 @@ export const sessionStatsProjectionDefinition = {
   },
   wire: {
     viewSchema: sessionStatsSchema,
-    view: state => ({
-      turns: state.turns,
-      steps: state.steps,
-      llmMs: state.llmMs,
-      toolMs: state.toolMs,
-      ttftMs: state.ttftMs,
-      ttftSteps: state.ttftSteps,
-      decodeMs: state.decodeMs,
-      decodeTokens: state.decodeTokens,
-    }),
+    view: statsViewOf,
     summary: false,
   },
 } satisfies ProjectionDefinition<'sessionStats', SessionStatsState>

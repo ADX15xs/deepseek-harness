@@ -400,4 +400,18 @@ describe('sessionStats wall-time fold (controlled timestamps)', () => {
       at(2_100, 'step/end', { turn: 1, step: 1 }),
     ])).toEqual(totals({ turns: 1, steps: 1 }))
   })
+
+  it('returns the same view reference when only internal boundary fields change', () => {
+    const initial = sessionStatsProjectionDefinition.init()
+    const started = sessionStatsProjectionDefinition.apply(initial, at(1_000, 'step/start', { turn: 1, step: 1 }))
+    const called = sessionStatsProjectionDefinition.apply(
+      started,
+      at(1_100, 'tool/call', { turn: 1, step: 1, callId: 'c1', name: 'read', arguments: '{}' }),
+    )
+    const v0 = sessionStatsProjectionDefinition.wire.view(initial)
+    const v1 = sessionStatsProjectionDefinition.wire.view(started)
+    const v2 = sessionStatsProjectionDefinition.wire.view(called)
+    expect(v1).toBe(v0)
+    expect(v2).toBe(v0)
+  })
 })

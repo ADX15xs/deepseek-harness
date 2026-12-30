@@ -270,9 +270,16 @@ export class SessionSearcher {
   private verify(spec: ResolvedSessionSearchQuery, predicate: CompiledSessionPredicate, docIds: readonly number[]): MatchRow[] {
     const params: Array<string | number> = [JSON.stringify(docIds), JSON.stringify(spec.eventFields.map(fieldCode))]
     const clauses = [...rangeClauses('d.time', spec.eventTime, params), ...rangeClauses('d.seq', spec.eventSeq, params)]
+    const hasFilter = predicate.sql !== '1'
+    const prefilter = hasFilter
+      ? ' AND EXISTS (SELECT 1 FROM paths AS p CROSS JOIN sessions AS s ON s.session_key = p.session_key'
+        + ` WHERE p.owner = d.owner AND d.seq < p.end_seq AND (${predicate.sql}))`
+      : ''
+    if (hasFilter) params.push(...predicate.params)
     params.push(...predicate.params)
     const sql = this.sql.text('search/verify')
       .replace('/*ranges*/', where(clauses))
+      .replace('/*prefilter*/', prefilter)
       .replace('/*sessions*/', predicate.sql)
     return readRows(this.prepareSql(sql).all(...params), MATCH_ROW)
   }

@@ -93,17 +93,65 @@ function questionDetail(value: unknown): string {
   return ''
 }
 
-function liveReasoningDetail(nodes: readonly ChatNode[]): string {
-  for (let nodeIndex = nodes.length - 1; nodeIndex >= 0; nodeIndex--) {
+function isSettledTool(tool: ToolCallBlock): boolean {
+  if (isRunningTool(tool)) return false
+  for (const child of tool.subCalls) {
+    if (!isSettledTool(child)) return false
+  }
+  return true
+}
+
+function isSettledMember(node: ChatNode): boolean {
+  if (node.kind === 'tool-call') return isSettledTool(node.data.root)
+  if (node.kind === 'assistant-step') return node.data.status !== 'running'
+  return true
+}
+
+function isHorizontalWhitespace(code: number): boolean {
+  return code === 9 || code === 32
+}
+
+/**
+ * Scan backwards from `end` for the last paragraph separator matching
+ * `/\r?\n[\t ]*\r?\n/`. Returns the `[sepStart, sepEnd)` offsets, or
+ * `undefined` when no separator precedes `end`.
+ */
+function findLastParagraphSeparator(text: string, end: number): { readonly start: number; readonly end: number } | undefined {
+  let pos = end - 1
+  while (pos >= 0) {
+    const lf2 = text.lastIndexOf('\n', pos)
+    if (lf2 < 0) return undefined
+    const secondStart = lf2 > 0 && text.charCodeAt(lf2 - 1) === 13 ? lf2 - 1 : lf2
+    let scan = secondStart - 1
+    while (scan >= 0 && isHorizontalWhitespace(text.charCodeAt(scan))) scan--
+    if (scan >= 0 && text.charCodeAt(scan) === 10) {
+      const firstStart = scan > 0 && text.charCodeAt(scan - 1) === 13 ? scan - 1 : scan
+      return { start: firstStart, end: lf2 + 1 }
+    }
+    pos = lf2 - 1
+  }
+  return undefined
+}
+
+function liveReasoningDetail(nodes: readonly ChatNode[], fromIndex = 0): string {
+  for (let nodeIndex = nodes.length - 1; nodeIndex >= fromIndex; nodeIndex--) {
     const node = nodes[nodeIndex]
     if (node?.kind !== 'assistant-step' || node.data.status !== 'running') continue
     for (let blockIndex = node.data.blocks.length - 1; blockIndex >= 0; blockIndex--) {
       const block = node.data.blocks[blockIndex]
       if (block?.kind !== 'reasoning') continue
-      const paragraphs = reasoningText(block.text).split(/\r?\n[\t ]*\r?\n/)
-      for (let paragraphIndex = paragraphs.length - 1; paragraphIndex >= 0; paragraphIndex--) {
-        const detail = normalizeLiveToolDetail(paragraphs[paragraphIndex]?.replaceAll('**', ''))
-        if (detail !== '') return detail
+      const text = reasoningText(block.text)
+      let paragraphEnd = text.length
+      for (;;) {
+        const separator = findLastParagraphSeparator(text, paragraphEnd)
+        const paragraphStart = separator === undefined ? 0 : separator.end
+        const raw = text.slice(paragraphStart, paragraphEnd)
+        if (raw !== '') {
+          const detail = normalizeLiveToolDetail(raw.replaceAll('**', ''))
+          if (detail !== '') return detail
+        }
+        if (separator === undefined) break
+        paragraphEnd = separator.start
       }
     }
   }
@@ -127,6 +175,139 @@ function liveToolDetail(name: string, args: ToolArgs): string {
   return args.closed() ? normalizeLiveToolDetail(name) : ''
 }
 
+/** Cached settled leading prefix used by {@link processActivityIncremental}. */
+export interface ProcessActivityPrefix {
+  readonly nodes: readonly ChatNode[]
+  readonly counts: ReadonlyMap<ProcessActivity, number>
+  readonly seen: ReadonlySet<string>
+  readonly allContext: boolean
+}
+
+function summarizeCounts(counts: ReadonlyMap<ProcessActivity, number>, allContext: boolean, totalNodes: number): {
+  readonly counts: ProcessActivitySummary['counts']
+} {
+  if (totalNodes > 0 && allContext) {
+    const withContext = new Map(counts)
+    withContext.set('context', totalNodes)
+    return { counts: [...withContext].map(([kind, count]) => ({ kind, count })).sort((a, b) => b.count - a.count) }
+  }
+  return { counts: [...counts].map(([kind, count]) => ({ kind, count })).sort((a, b) => b.count - a.count) }
+}
+
+function visitToolBlock(
+  tool: ToolCallBlock,
+  counts: Map<ProcessActivity, number>,
+  hasSeen: (callId: string) => boolean,
+  markSeen: (callId: string) => void,
+  runningState: {
+    running: RunningProcessActivity | undefined
+    runningDetail: string
+    runningTime: number
+    preparing: boolean | undefined
+  },
+): void {
+  if (hasSeen(tool.callId)) return
+  markSeen(tool.callId)
+  const call = isRunningTool(tool) ? tool : tool.call
+  if (call !== null) {
+    const kind = activity(call.name)
+    if (isRunningTool(tool) && tool.time >= runningState.runningTime) {
+      runningState.running = kind
+      runningState.preparing = tool.phase === 'preparing'
+      runningState.runningDetail = liveToolDetail(tool.name, tool.args)
+      runningState.runningTime = tool.time
+    }
+    counts.set(kind, (counts.get(kind) ?? 0) + 1)
+  }
+  for (const child of tool.subCalls) visitToolBlock(child, counts, hasSeen, markSeen, runningState)
+}
+
+/**
+ * Compute process activity incrementally by reusing the leading settled prefix
+ * when consecutive nodes match by reference. Returns the same summary as
+ * {@link processActivity} along with the updated prefix cache.
+ * @param nodes - process members, including recursive tools.
+ * @param previous - settled prefix from a prior call for the same group.
+ * @returns the activity summary and updated settled prefix.
+ */
+export function processActivityIncremental(
+  nodes: readonly ChatNode[],
+  previous?: ProcessActivityPrefix,
+): { readonly summary: ProcessActivitySummary; readonly prefix: ProcessActivityPrefix } {
+  let startIndex = 0
+  if (previous !== undefined && previous.nodes.length > 0 && previous.nodes.length <= nodes.length) {
+    let matches = true
+    for (let index = 0; index < previous.nodes.length; index++) {
+      if (nodes[index] !== previous.nodes[index]) {
+        matches = false
+        break
+      }
+    }
+    if (matches) startIndex = previous.nodes.length
+  }
+  const reuse = startIndex > 0 && previous !== undefined
+  const counts = reuse ? new Map(previous.counts) : new Map<ProcessActivity, number>()
+  let prefixSeen: ReadonlySet<string> | undefined = reuse ? previous.seen : undefined
+  let allContext = reuse ? previous.allContext : true
+  let settledEnd = startIndex
+  while (settledEnd < nodes.length && isSettledMember(nodes[settledEnd] as ChatNode)) settledEnd++
+
+  const runningState = {
+    running: undefined as RunningProcessActivity | undefined,
+    runningDetail: '',
+    runningTime: -Infinity,
+    preparing: undefined as boolean | undefined,
+  }
+
+  let nextPrefix: ProcessActivityPrefix
+  if (settledEnd > startIndex) {
+    const newPrefixSeen = new Set(prefixSeen)
+    const markPrefix = (callId: string): void => { newPrefixSeen.add(callId) }
+    const hasPrefix = (callId: string): boolean => newPrefixSeen.has(callId)
+    for (let index = startIndex; index < settledEnd; index++) {
+      const node = nodes[index] as ChatNode
+      if (node.kind !== 'context') allContext = false
+      if (node.kind === 'tool-call') visitToolBlock(node.data.root, counts, hasPrefix, markPrefix, runningState)
+    }
+    prefixSeen = newPrefixSeen
+    nextPrefix = {
+      nodes: nodes.slice(0, settledEnd),
+      counts: new Map(counts),
+      seen: newPrefixSeen,
+      allContext,
+    }
+  } else if (reuse) {
+    nextPrefix = previous
+  } else {
+    nextPrefix = {
+      nodes: [],
+      counts: new Map(),
+      seen: new Set(),
+      allContext: true,
+    }
+  }
+
+  const tailSeen = new Set<string>()
+  const hasAny = (callId: string): boolean => prefixSeen?.has(callId) === true || tailSeen.has(callId)
+  const markTail = (callId: string): void => { tailSeen.add(callId) }
+  for (let index = settledEnd; index < nodes.length; index++) {
+    const node = nodes[index] as ChatNode
+    if (node.kind !== 'context') allContext = false
+    if (node.kind === 'tool-call') visitToolBlock(node.data.root, counts, hasAny, markTail, runningState)
+  }
+
+  const runningDetail = runningState.running === undefined
+    ? liveReasoningDetail(nodes, settledEnd)
+    : runningState.runningDetail
+  const summary: ProcessActivitySummary = {
+    ...summarizeCounts(counts, allContext, nodes.length),
+    running: runningState.running,
+    runningDetail,
+    ...runningState.preparing ? { preparing: true } : {},
+  }
+  return { summary, prefix: nextPrefix }
+}
+
 /**
  * Rank categories by distinct call count, breaking ties by first appearance.
  * A group whose members are all Context reports one `context` category counting those members; Context beside other members adds no count.
@@ -134,37 +315,5 @@ function liveToolDetail(name: string, args: ToolArgs): string {
  * @returns all ranked categories and the latest running tool category and bounded task detail.
  */
 export function processActivity(nodes: readonly ChatNode[]): ProcessActivitySummary {
-  const counts = new Map<ProcessActivity, number>()
-  const seen = new Set<string>()
-  let running: RunningProcessActivity | undefined
-  let runningDetail = ''
-  let runningTime = -Infinity
-  let preparing: boolean | undefined
-  const visit = (tool: ToolCallBlock): void => {
-    if (seen.has(tool.callId)) return
-    seen.add(tool.callId)
-    const call = isRunningTool(tool) ? tool : tool.call
-    if (call !== null) {
-      const kind = activity(call.name)
-      if (isRunningTool(tool) && tool.time >= runningTime) {
-        running = kind
-        preparing = tool.phase === 'preparing'
-        runningDetail = liveToolDetail(tool.name, tool.args)
-        runningTime = tool.time
-      }
-      counts.set(kind, (counts.get(kind) ?? 0) + 1)
-    }
-    for (const child of tool.subCalls) visit(child)
-  }
-  for (const node of nodes) {
-    if (node.kind === 'tool-call') visit(node.data.root)
-  }
-  if (running === undefined) runningDetail = liveReasoningDetail(nodes)
-  if (nodes.length > 0 && nodes.every(node => node.kind === 'context')) counts.set('context', nodes.length)
-  return {
-    counts: [...counts].map(([kind, count]) => ({ kind, count })).sort((a, b) => b.count - a.count),
-    running,
-    runningDetail,
-    ...preparing ? { preparing: true } : {},
-  }
+  return processActivityIncremental(nodes).summary
 }

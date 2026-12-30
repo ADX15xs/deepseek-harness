@@ -114,6 +114,13 @@ export class SessionReferenceResolver extends TypertRemoteService {
   private candidateIndex: TextSearchIndex<LabelledCandidate> | undefined
   /** Short-lived cache of raw session records so keystroke-rate `@` filtering avoids repeating full directory scans. */
   private listedRecordsCache: { readonly expiresAt: number; readonly records: readonly SessionRecord[] } | undefined
+  /** Cached candidate search index for the current listed records snapshot and excluded agent. */
+  private candidateSearchCache: {
+    readonly expiresAt: number
+    readonly excludeId: SessionId
+    readonly records: readonly SessionRecord[]
+    readonly index: TextSearchIndex<LabelledCandidate>
+  } | undefined
 
   constructor(ctx: Context, config: Config = {}) {
     super(ctx, 'sessionReferenceResolver')
@@ -144,8 +151,19 @@ export class SessionReferenceResolver extends TypertRemoteService {
         'SESSION_REFERENCE_INVALID_CONFIG',
       )
     }
-    ctx.on('session/created', () => { this.listedRecordsCache = undefined })
-    ctx.on('session/disposed', () => { this.listedRecordsCache = undefined })
+    ctx.on('session/created', () => {
+      this.listedRecordsCache = undefined
+      this.candidateSearchCache = undefined
+    })
+    ctx.on('session/disposed', () => {
+      this.listedRecordsCache = undefined
+      this.candidateSearchCache = undefined
+    })
+    ctx.on('session/event', (_session, event) => {
+      if (event.type === 'session/title' || event.type.startsWith('subagent/')) {
+        this.candidateSearchCache = undefined
+      }
+    })
     ctx.on('agent/pre-step', async ({ agent, signal, modelSelection }, next): Promise<PreStepDecision> => {
       const decision = await next()
       if (decision.kind === 'reject') return decision
@@ -230,15 +248,34 @@ export class SessionReferenceResolver extends TypertRemoteService {
     const allRecords = cached ?? await settleWithCancellation(this.ctx.sessionQuery.listSessions(signal), signal)
     if (cached === undefined) {
       this.listedRecordsCache = { expiresAt: Date.now() + LISTED_CACHE_TTL_MS, records: allRecords }
+      this.candidateSearchCache = undefined
     }
-    const records = allRecords
-      .filter(record => record.header.id !== agent.id)
-      .map(record => ({ record }))
-    const labelled = this.projectedLabels(records)
-    // Discovery runs at keystroke rate: each call updates the previous call's
-    // index so unchanged titles, ids, and paths keep their preparation.
-    const index = this.candidateIndex?.update(labelled, candidateKeys) ?? new TextSearchIndex(labelled, candidateKeys)
-    this.candidateIndex = index
+    const cacheExpiresAt = this.listedRecordsCache?.expiresAt ?? now
+    let index: TextSearchIndex<LabelledCandidate>
+    if (
+      cached !== undefined
+      && this.candidateSearchCache !== undefined
+      && this.candidateSearchCache.records === cached
+      && this.candidateSearchCache.excludeId === agent.id
+      && this.candidateSearchCache.expiresAt > now
+    ) {
+      index = this.candidateSearchCache.index
+    } else {
+      const records = allRecords
+        .filter(record => record.header.id !== agent.id)
+        .map(record => ({ record }))
+      const labelled = this.projectedLabels(records)
+      // Discovery runs at keystroke rate: each call updates the previous call's
+      // index so unchanged titles, ids, and paths keep their preparation.
+      index = this.candidateIndex?.update(labelled, candidateKeys) ?? new TextSearchIndex(labelled, candidateKeys)
+      this.candidateIndex = index
+      this.candidateSearchCache = {
+        expiresAt: cacheExpiresAt,
+        excludeId: agent.id,
+        records: allRecords,
+        index,
+      }
+    }
     return index.search(query).map((match, rank) => ({ ...match, rank }))
       .sort((a, b) => candidateRank(a.record.header.cwd, targetCwd) - candidateRank(b.record.header.cwd, targetCwd)
         || a.rank - b.rank)

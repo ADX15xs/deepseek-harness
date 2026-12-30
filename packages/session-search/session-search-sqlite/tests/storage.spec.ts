@@ -28,6 +28,35 @@ describe('index file size', () => {
     const search = await s.mount()
     expect(await ids(search, { query: 'reply' })).toEqual(['a'])
     expect(pragma(join(s.root, 'index.sqlite'), 'auto_vacuum')).toBe(2)
+    const db = new DatabaseSync(join(s.root, 'index.sqlite'), { readOnly: true })
+    try {
+      const idx = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'docs_by_id_time'").get()
+      expect(idx).toEqual({ name: 'docs_by_id_time' })
+    } finally {
+      db.close()
+    }
+  })
+
+  it('adds docs_by_id_time when reopening an existing database without it', async () => {
+    const s = await jsonlStore()
+    await s.store('a', bulky('a'))
+    await s.mount()
+    const path = join(s.root, 'index.sqlite')
+    const raw = new DatabaseSync(path)
+    try {
+      raw.exec('DROP INDEX IF EXISTS docs_by_id_time')
+    } finally {
+      raw.close()
+    }
+    const reopened = await s.mount()
+    expect(await ids(reopened, { query: 'reply' })).toEqual(['a'])
+    const check = new DatabaseSync(path, { readOnly: true })
+    try {
+      const idx = check.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'docs_by_id_time'").get()
+      expect(idx).toEqual({ name: 'docs_by_id_time' })
+    } finally {
+      check.close()
+    }
   })
 
   it('keeps the WAL near its 4 MiB cap during a large build and returns space freed by deleted Sessions across later updates', async () => {

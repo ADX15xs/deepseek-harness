@@ -181,4 +181,24 @@ describe('excerpts', () => {
     expect(head.highlights).toEqual([{ start: 2, end: 8 }])
     expect(excerpt('a'.repeat(50), 'zz', 10).snippet).toBe(`${'a'.repeat(9)}…`)
   })
+
+  it('matches exact offsets on long ASCII and BMP texts via the fast path', () => {
+    const startText = `Needle ${'a '.repeat(80)}`
+    const start = excerpt(startText, 'needle', 20)
+    expect(start.snippet.length).toBe(20)
+    expect(start.snippet.startsWith('Needle')).toBe(true)
+    expect(start.highlights.map(s => start.snippet.slice(s.start, s.end))).toEqual(['Needle'])
+
+    const midText = `${'你好 '.repeat(40)}关键目标 ${'世界 '.repeat(40)}`
+    const mid = excerpt(midText, '关键目标', 24)
+    expect(mid.snippet.length).toBe(24)
+    expect(mid.snippet.startsWith('…') && mid.snippet.endsWith('…')).toBe(true)
+    expect(mid.highlights.map(s => mid.snippet.slice(s.start, s.end))).toEqual(['关键目标'])
+
+    const endText = `${'b '.repeat(80)}final`
+    const end = excerpt(endText, 'final', 14)
+    expect(end.snippet.length).toBe(14)
+    expect(end.snippet.startsWith('…') && end.snippet.endsWith('final')).toBe(true)
+    expect(end.highlights.map(s => end.snippet.slice(s.start, s.end))).toEqual(['final'])
+  })
 })

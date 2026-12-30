@@ -42,6 +42,8 @@ CREATE TABLE IF NOT EXISTS docs (
 -- is still going answers from the part of the history the build reached first.
 CREATE INDEX IF NOT EXISTS docs_by_recency ON docs (time DESC, doc_id DESC);
 
+CREATE INDEX IF NOT EXISTS docs_by_id_time ON docs (doc_id, time);
+
 CREATE INDEX IF NOT EXISTS docs_by_owner ON docs (owner, seq);
 
 -- Latest title of each Session, derived from title docs along its paths.

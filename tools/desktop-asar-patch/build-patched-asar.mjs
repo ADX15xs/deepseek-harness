@@ -84,7 +84,7 @@ const REPLACEMENTS = [
   {
     archivePath: "dsh/node_modules/@deepseek-ai/dsh-client-ui-chat/lib/client.js",
     builtPath: "packages/client/ui-chat/lib/client.js",
-    markers: ["data-chat-head-spacer", "orderMaxAnchor", "appendedKeys", "maxAnchorOf", "appendPlan", "trimHead", "MOUNT_LIVE_TRIM_THRESHOLD"],
+    markers: ["data-chat-head-spacer", "orderMaxAnchor", "appendedKeys", "maxAnchorOf", "appendPlan", "trimHead", "MOUNT_LIVE_TRIM_THRESHOLD", "processActivityIncremental", "findLastParagraphSeparator", "settledPrefix", "heights.has("],
   },
   {
     archivePath: "dsh/node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/client.js",
@@ -104,12 +104,12 @@ const REPLACEMENTS = [
   {
     archivePath: "dsh/node_modules/@deepseek-ai/dsh-session-reference/lib/index.js",
     builtPath: "packages/context/session-reference/lib/index.js",
-    markers: ["listedRecordsCache", "LISTED_CACHE_TTL_MS"],
+    markers: ["listedRecordsCache", "LISTED_CACHE_TTL_MS", "candidateSearchCache"],
   },
   {
     archivePath: "dsh/node_modules/@deepseek-ai/dsh-session-reference/lib/types/index.js",
     builtPath: "packages/context/session-reference/lib/types/index.js",
-    markers: ["listedRecordsCache", "LISTED_CACHE_TTL_MS"],
+    markers: ["listedRecordsCache", "LISTED_CACHE_TTL_MS", "candidateSearchCache"],
   },
   {
     archivePath: "dsh/node_modules/@deepseek-ai/dsh-file-reference-local/lib/index.js",
@@ -119,7 +119,32 @@ const REPLACEMENTS = [
   {
     archivePath: "dsh/node_modules/@deepseek-ai/dsh-session-search-sqlite/lib/index.js",
     builtPath: "packages/session-search/session-search-sqlite/lib/index.js",
-    markers: ["PRAGMA cache_size = -32768", "LIST_STATES_SQL", "hashEventsAsync", "BATCH_DOC_TEXTS_SQL", "BATCH_TITLE_TEXTS_SQL", "prepareSql"],
+    markers: ["PRAGMA cache_size = -32768", "LIST_STATES_SQL", "hashEventsAsync", "BATCH_DOC_TEXTS_SQL", "BATCH_TITLE_TEXTS_SQL", "prepareSql", "docs_by_id_time", "/*prefilter*/"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-session-search-sqlite/resources/sql/schema.sql",
+    builtPath: "packages/session-search/session-search-sqlite/resources/sql/schema.sql",
+    markers: ["docs_by_id_time"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-session-search-sqlite/resources/sql/search/verify.sql",
+    builtPath: "packages/session-search/session-search-sqlite/resources/sql/search/verify.sql",
+    markers: ["/*prefilter*/"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-client-ui-workspace/lib/client.js",
+    builtPath: "packages/client/ui-workspace/lib/client.js",
+    markers: ["previousIndexRef", "SearchResultItem=(0,react.memo)(", "SessionNodeItem=(0,react.memo)("],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-session-stats/lib/index.js",
+    builtPath: "packages/session/session-stats/lib/index.js",
+    markers: ["statsViewCache", "STATS_VIEW_CACHE_LIMIT"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-session-stats/lib/types/projection.js",
+    builtPath: "packages/session/session-stats/lib/types/projection.js",
+    markers: ["statsViewCache", "STATS_VIEW_CACHE_LIMIT"],
   },
   {
     archivePath: "dsh/node_modules/@deepseek-ai/dsh-api-session-controller/lib/client.js",

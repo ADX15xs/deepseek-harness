@@ -2,7 +2,7 @@
  * Renders one flat search result row: the marked title and either a readable content excerpt or the Workspace label.
  * @see [Search](../../../README.md#search)
  */
-import type { ReactNode } from 'react'
+import { memo, type ReactNode } from 'react'
 import clsx from 'clsx'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { HoverCard, IconUnarchiveOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -30,7 +30,7 @@ import css from './Rows.module.css'
  * @param props.t - Workspace-browser translation seat.
  * @returns the result row with the same hover card as its list row.
  */
-export function SearchResultItem({
+export const SearchResultItem = memo(function SearchResultItem({
   result, query, currentId, onOpen, onUnarchive, useSessionAccess, now, renderSlot, home, t,
 }: {
   result: SearchResultNode
@@ -110,7 +110,7 @@ export function SearchResultItem({
       copiedLabel={t('hover.copied')}
     />
   )
-}
+})
 
 /** Characters kept before the leading match when a snippet starts earlier, so the match stays inside the two-line excerpt. */
 const SNIPPET_LEAD_CHARS = 16
