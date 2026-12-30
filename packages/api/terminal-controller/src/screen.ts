@@ -48,6 +48,8 @@ export function renderLines(buffer: IBuffer, from: number, to: number): string[]
   return lines
 }
 
+const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+
 /**
  * Select a newest-relative page and keep its newest bytes within the byte bound.
  * @param lines - logical lines in screen order.
@@ -58,11 +60,10 @@ export function pageLines(lines: readonly string[], request: TerminalScreenReque
   const end = Math.max(0, lines.length - request.offset)
   const begin = Math.max(0, end - request.count)
   const selected = lines.slice(begin, end)
-  const encoder = new TextEncoder()
   let bytes = 0
   let first = selected.length
   while (first > 0) {
-    const next = encoder.encode(selected[first - 1]).byteLength + (first === selected.length ? 0 : 1)
+    const next = Buffer.byteLength(selected[first - 1] as string, 'utf8') + (first === selected.length ? 0 : 1)
     if (bytes + next > request.maxBytes) break
     bytes += next
     first--
@@ -84,11 +85,11 @@ function bufferRow(buffer: IBuffer, row: number): IBufferLine {
 }
 
 function tailWithin(text: string, maxBytes: number): string {
-  const graphemes = Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text), part => part.segment)
+  const graphemes = Array.from(GRAPHEME_SEGMENTER.segment(text), part => part.segment)
   let bytes = 0
   let start = graphemes.length
   while (start > 0) {
-    const size = new TextEncoder().encode(graphemes[start - 1]).byteLength
+    const size = Buffer.byteLength(graphemes[start - 1] as string, 'utf8')
     if (bytes + size > maxBytes) break
     bytes += size
     start--

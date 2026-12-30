@@ -33,7 +33,8 @@ $markerSpecs = @(
   @{ Entry = 'lib/main.js'; Markers = @('accept-encoding', 'identity', 'public, max-age=31536000, immutable') },
   @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js'; Markers = @('fastRealpath', 'realCache', 'return pkg.manifest') },
   @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-host-directory-picker-auto/lib/index.js'; Markers = @('linuxChooser: process.platform') },
-  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-llm/lib/index.js'; Markers = @('toolsUnchanged') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-llm/lib/index.js'; Markers = @('toolsUnchanged', 'snapshotAndFreezeTimedChunk', 'isPlainDeltaNumber') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-llm/lib/types/assistant-stream.js'; Markers = @('snapshotAndFreezeTimedChunk', 'isPlainDeltaNumber') },
   @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-llm/lib/types/content.js'; Markers = @('toolsUnchanged') },
   @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-util-values/lib/index.js'; Markers = @('deeplyFrozenObjects') },
   @{ Entry = 'node_modules/@deepseek-ai/dsh-util-values/lib/index.js'; Markers = @('deeplyFrozenObjects') },
@@ -61,7 +62,17 @@ $markerSpecs = @(
   @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-compaction-basic/lib/index.js'; Markers = @('compactionEntryStateCache', 'measureTotalTokens') },
   @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-token-meter/lib/index.js'; Markers = @('measureTotalTokens', 'priceSurfaceTotal') },
   @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-token-meter/lib/types/index.js'; Markers = @('measureTotalTokens', 'priceSurfaceTotal') },
-  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-token-meter/lib/types/route-pricing.js'; Markers = @('priceSurfaceTotal') }
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-token-meter/lib/types/route-pricing.js'; Markers = @('priceSurfaceTotal') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-session-store/lib/index.js'; Markers = @('nextTexts', 'nextIds') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-agent/lib/index.js'; Markers = @('typeof returned === "object" || typeof returned === "function"', 'Promise.resolve(returned).catch') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-agent/lib/types/dispatch.js'; Markers = @("typeof returned === 'object' || typeof returned === 'function'", 'Promise.resolve(returned).catch') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-tools/lib/shared-C64KO75P.js'; Markers = @('isLosslessJsonMemoized', 'verifiedJson') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-tools/lib/types/json-schema.js'; Markers = @('isLosslessJsonMemoized', 'verifiedJson') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-session-format-v3-to-v4/lib/index.js'; Markers = @('boundContext', 'sourceSet') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-api-terminal-controller/lib/index.js'; Markers = @('GRAPHEME_SEGMENTER', 'Buffer.byteLength') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-api-terminal-controller/lib/types/screen.js'; Markers = @('GRAPHEME_SEGMENTER', 'Buffer.byteLength') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-tool-fs-search/lib/index.js'; Markers = @('index < maxMatches ?', 'let low = 1;', 'const mid = low + high >>> 1;') },
+  @{ Entry = 'dsh/node_modules/@deepseek-ai/dsh-client-ui-deliverables/lib/client.js'; Markers = @('MAX_HOST_READ_ENTRIES', 'accessOrder') }
 )
 $totalMarkers = ($markerSpecs | ForEach-Object { $_.Markers.Count } | Measure-Object -Sum).Sum
 

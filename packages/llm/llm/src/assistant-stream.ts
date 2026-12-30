@@ -90,6 +90,58 @@ function snapshotChunk(chunk: StreamChunk): StreamChunk {
   return snapshot
 }
 
+function isPlainDeltaNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && !Object.is(value, -0)
+}
+
+function snapshotAndFreezeTimedChunk(time: number, raw: StreamChunk): TimedStreamChunk {
+  if (raw !== null && typeof raw === 'object' && Object.getPrototypeOf(raw) === Object.prototype
+    && Object.getOwnPropertySymbols(raw).length === 0) {
+    const record = raw as Record<string, unknown>
+    const type = record['type']
+    if ((type === 'text-delta' || type === 'reasoning-delta')
+      && Object.keys(record).length === 3
+      && isPlainDeltaNumber(record['index'])
+      && typeof record['text'] === 'string') {
+      return Object.freeze({
+        time,
+        chunk: Object.freeze({ type, index: record['index'], text: record['text'] }),
+      })
+    }
+    if (type === 'tool-call-delta'
+      && isPlainDeltaNumber(record['index'])
+      && typeof record['id'] === 'string'
+      && typeof record['argumentsDelta'] === 'string') {
+      const keyCount = Object.keys(record).length
+      if (keyCount === 4 && !Object.hasOwn(record, 'name')) {
+        return Object.freeze({
+          time,
+          chunk: Object.freeze({
+            type,
+            index: record['index'],
+            id: record['id'] as ToolCallId,
+            argumentsDelta: record['argumentsDelta'],
+          }),
+        })
+      }
+      if (keyCount === 5 && typeof record['name'] === 'string') {
+        return Object.freeze({
+          time,
+          chunk: Object.freeze({
+            type,
+            index: record['index'],
+            id: record['id'] as ToolCallId,
+            name: record['name'],
+            argumentsDelta: record['argumentsDelta'],
+          }),
+        })
+      }
+    }
+  }
+  const chunk = snapshotChunk(raw)
+  return deepFreeze({ time, chunk })
+}
+
 function safeGap(previous: number, next: number): number | undefined {
   const gap = next - previous
   return Number.isSafeInteger(gap) && previous + gap === next ? gap : undefined
@@ -106,8 +158,8 @@ export class AssistantStreamAccumulator {
    */
   push(value: TimedStreamChunk): TimedStreamChunk {
     const time = safeTime(value.time)
-    const chunk = snapshotChunk(value.chunk)
-    const timed = deepFreeze({ time, chunk })
+    const timed = snapshotAndFreezeTimedChunk(time, value.chunk)
+    const chunk = timed.chunk
     const previous = this.records.at(-1)
     switch (chunk.type) {
       case 'text-delta':

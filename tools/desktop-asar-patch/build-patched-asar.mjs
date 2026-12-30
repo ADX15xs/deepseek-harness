@@ -34,7 +34,12 @@ const REPLACEMENTS = [
   {
     archivePath: "dsh/node_modules/@deepseek-ai/dsh-llm/lib/index.js",
     builtPath: "packages/llm/llm/lib/index.js",
-    markers: ["toolsUnchanged"],
+    markers: ["toolsUnchanged", "snapshotAndFreezeTimedChunk", "isPlainDeltaNumber"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-llm/lib/types/assistant-stream.js",
+    builtPath: "packages/llm/llm/lib/types/assistant-stream.js",
+    markers: ["snapshotAndFreezeTimedChunk", "isPlainDeltaNumber"],
   },
   {
     archivePath: "dsh/node_modules/@deepseek-ai/dsh-llm/lib/types/content.js",
@@ -175,6 +180,56 @@ const REPLACEMENTS = [
     archivePath: "dsh/node_modules/@deepseek-ai/dsh-token-meter/lib/types/route-pricing.js",
     builtPath: "packages/llm/token-meter/lib/types/route-pricing.js",
     markers: ["priceSurfaceTotal"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-session-store/lib/index.js",
+    builtPath: "packages/core/session-store/lib/index.js",
+    markers: ["nextTexts", "nextIds"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-agent/lib/index.js",
+    builtPath: "packages/core/agent/lib/index.js",
+    markers: ['typeof returned === "object" || typeof returned === "function"', "Promise.resolve(returned).catch"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-agent/lib/types/dispatch.js",
+    builtPath: "packages/core/agent/lib/types/dispatch.js",
+    markers: ["typeof returned === 'object' || typeof returned === 'function'", "Promise.resolve(returned).catch"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-tools/lib/shared-C64KO75P.js",
+    builtPath: "packages/core/tools/lib/shared-BNUlsPr3.js",
+    markers: ["isLosslessJsonMemoized", "verifiedJson"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-tools/lib/types/json-schema.js",
+    builtPath: "packages/core/tools/lib/types/json-schema.js",
+    markers: ["isLosslessJsonMemoized", "verifiedJson"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-session-format-v3-to-v4/lib/index.js",
+    builtPath: "packages/session/session-format-v3-to-v4/lib/index.js",
+    markers: ["boundContext", "sourceSet"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-api-terminal-controller/lib/index.js",
+    builtPath: "packages/api/terminal-controller/lib/index.js",
+    markers: ["GRAPHEME_SEGMENTER", "Buffer.byteLength"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-api-terminal-controller/lib/types/screen.js",
+    builtPath: "packages/api/terminal-controller/lib/types/screen.js",
+    markers: ["GRAPHEME_SEGMENTER", "Buffer.byteLength"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-tool-fs-search/lib/index.js",
+    builtPath: "packages/fs/tool-fs-search/lib/index.js",
+    markers: ["index < maxMatches ?", "let low = 1;", "const mid = low + high >>> 1;"],
+  },
+  {
+    archivePath: "dsh/node_modules/@deepseek-ai/dsh-client-ui-deliverables/lib/client.js",
+    builtPath: "packages/client/ui-deliverables/lib/client.js",
+    markers: ["MAX_HOST_READ_ENTRIES", "accessOrder"],
   },
 ]
 

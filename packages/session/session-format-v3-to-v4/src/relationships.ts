@@ -148,7 +148,8 @@ class Relationships {
     if (first < 0 || last < first) throw new SessionFormatError(`${event.type} replacement range is not on the current surface`)
     const removed = this.surface.slice(first, last + 1)
     const sources = array(event['sourceEventSeqs'], 'replacement sourceEventSeqs')
-    if (removed.some(seq => !sources.includes(seq))) throw new SessionFormatError('replacement sourceEventSeqs omit a shadowed surface node')
+    const sourceSet = new Set(sources)
+    if (removed.some(seq => !sourceSet.has(seq))) throw new SessionFormatError('replacement sourceEventSeqs omit a shadowed surface node')
     if (this.protectedHead !== undefined && removed.includes(this.protectedHead)) {
       if (event.type !== 'system/message' || removed.length !== 1) throw new SessionFormatError('surface replacement cannot shadow the protected system head')
       this.protectedHead = event.seq

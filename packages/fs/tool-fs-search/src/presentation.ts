@@ -87,13 +87,37 @@ function metaBytes(meta: SearchMeta): number {
 function capMetaBytes(meta: SearchMeta, maxMetaBytes: number): SearchMeta {
   if (metaBytes(meta) <= maxMetaBytes) return meta
   if (meta.shape === 'matches') {
-    const files = [...meta.files]
-    while (files.length > 1 && metaBytes({ ...meta, files, truncated: true }) > maxMetaBytes) files.pop()
-    return { ...meta, files, truncated: true }
+    const all = meta.files
+    if (all.length <= 1) return { ...meta, files: [...all], truncated: true }
+    let low = 1
+    let high = all.length - 1
+    let best = 1
+    while (low <= high) {
+      const mid = (low + high) >>> 1
+      if (metaBytes({ ...meta, files: all.slice(0, mid), truncated: true }) <= maxMetaBytes) {
+        best = mid
+        low = mid + 1
+      } else {
+        high = mid - 1
+      }
+    }
+    return { ...meta, files: all.slice(0, best), truncated: true }
   }
-  const paths = [...meta.paths]
-  while (paths.length > 1 && metaBytes({ ...meta, paths, truncated: true }) > maxMetaBytes) paths.pop()
-  return { ...meta, paths, truncated: true }
+  const all = meta.paths
+  if (all.length <= 1) return { ...meta, paths: [...all], truncated: true }
+  let low = 1
+  let high = all.length - 1
+  let best = 1
+  while (low <= high) {
+    const mid = (low + high) >>> 1
+    if (metaBytes({ ...meta, paths: all.slice(0, mid), truncated: true }) <= maxMetaBytes) {
+      best = mid
+      low = mid + 1
+    } else {
+      high = mid - 1
+    }
+  }
+  return { ...meta, paths: all.slice(0, best), truncated: true }
 }
 
 /**

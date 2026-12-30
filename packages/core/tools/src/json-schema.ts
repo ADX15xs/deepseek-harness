@@ -397,10 +397,71 @@ export function assertObjectJsonSchema(schema: unknown): asserts schema is Objec
   if (violations.length > 0) throw new JsonSchemaError(violations)
 }
 
-/** Safely test the lossless JSON boundary when a getter may throw. */
-function safelyIsJsonValue(value: unknown): boolean {
+/** Safely test the lossless JSON boundary while skipping subtrees already verified in this walk. */
+function isLosslessJsonMemoized(value: unknown, verified: WeakSet<object>): boolean {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return true
+  if (typeof value === 'number') return isJsonNumber(value)
+  if (typeof value !== 'object') return false
+  if (verified.has(value)) return true
   try {
-    return isJsonValue(value)
+    const ancestors = new Set<object>()
+    const entered: object[] = []
+    type Task =
+      | { kind: 'array'; source: unknown[]; length: number; index: number }
+      | { kind: 'object'; source: Record<string, unknown>; keys: string[]; index: number }
+    const frames: Task[] = []
+    let current: unknown = value
+    for (;;) {
+      if (current === null || typeof current === 'boolean' || typeof current === 'string') {
+        // valid scalar
+      } else if (typeof current === 'number') {
+        if (!isJsonNumber(current)) return false
+      } else {
+        if (typeof current !== 'object') return false
+        if (ancestors.has(current)) return false
+        if (!verified.has(current)) {
+          if (Array.isArray(current)) {
+            if (!hasPlainArrayPrototype(current)) return false
+            const length = current.length
+            if (!Number.isInteger(length)) return isJsonValue(value)
+            if (Reflect.ownKeys(current).length !== length + 1) return false
+            frames.push({ kind: 'array', source: current, length, index: 0 })
+          } else {
+            if (!isPlainJsonRecord(current)) return false
+            const rawKeys = Reflect.ownKeys(current)
+            if (rawKeys.some(key => typeof key !== 'string' || !Object.prototype.propertyIsEnumerable.call(current, key))) {
+              return false
+            }
+            frames.push({ kind: 'object', source: current, keys: rawKeys as string[], index: 0 })
+          }
+          ancestors.add(current)
+          entered.push(current)
+        }
+      }
+
+      for (;;) {
+        const frame = frames.at(-1)
+        if (frame === undefined) {
+          for (const node of entered) verified.add(node)
+          return true
+        }
+        const length = frame.kind === 'array' ? frame.length : frame.keys.length
+        if (frame.index >= length) {
+          ancestors.delete(frame.source)
+          frames.pop()
+          continue
+        }
+        const index = frame.index++
+        if (frame.kind === 'array') {
+          if (!Object.prototype.hasOwnProperty.call(frame.source, index)) return false
+          current = frame.source[index]
+        } else {
+          const key = frame.keys[index] as string
+          current = frame.source[key]
+        }
+        break
+      }
+    }
   } catch {
     return false
   }
@@ -479,6 +540,7 @@ function checkScalarValue(node: JsonSchemaNode, value: unknown, path: string): s
 /** Validate one trusted schema/value pair with explicit frames rather than recursive calls. */
 function checkValue(schema: JsonSchemaNode, value: unknown, path: string): string[] {
   const frames: ValueFrame[] = [valueFrame(schema, value, path)]
+  const verifiedJson = new WeakSet<object>()
   let rootResult: string[] | undefined
 
   const receive = (result: string[]): void => {
@@ -520,9 +582,9 @@ function checkValue(schema: JsonSchemaNode, value: unknown, path: string): strin
         if (frame.violations.length > 0) {
           finish(frame.violations)
         } else if (frame.kind === 'object') {
-          finish(safelyIsJsonValue(frame.value) ? [] : [`"${diagnosticPath(frame.path)}" must be a lossless JSON object`])
+          finish(isLosslessJsonMemoized(frame.value, verifiedJson) ? [] : [`"${diagnosticPath(frame.path)}" must be a lossless JSON object`])
         } else {
-          finish(safelyIsJsonValue(frame.value) ? [] : [`"${diagnosticPath(frame.path)}" must be a dense lossless JSON array`])
+          finish(isLosslessJsonMemoized(frame.value, verifiedJson) ? [] : [`"${diagnosticPath(frame.path)}" must be a dense lossless JSON array`])
         }
         continue
       }
@@ -539,7 +601,7 @@ function checkValue(schema: JsonSchemaNode, value: unknown, path: string): strin
         continue
       }
       if (nodeType === undefined) {
-        finish(safelyIsJsonValue(frame.value) ? [] : losslessValueViolation(frame.path))
+        finish(isLosslessJsonMemoized(frame.value, verifiedJson) ? [] : losslessValueViolation(frame.path))
         continue
       }
 

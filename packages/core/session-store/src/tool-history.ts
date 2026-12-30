@@ -104,22 +104,37 @@ interface InternedTools {
  * @returns the pool, extended if a definition is new; one index and one JSON text per declared tool.
  */
 function internTools(pool: readonly ToolSchema[], tools: readonly ToolSchema[]): InternedTools {
-  let index = indexOfPool(pool)
+  const index = indexOfPool(pool)
   let extended: ToolSchema[] | undefined
+  let nextTexts: string[] | undefined
+  let nextIds: Map<string, number> | undefined
   const texts: string[] = []
   const ids = tools.map((tool) => {
     const text = JSON.stringify(tool)
     texts.push(text)
-    let id = index.ids.get(text)
+    let id = (nextIds ?? index.ids).get(text)
     if (id === undefined) {
-      id = (extended ?? pool).length
-      extended ??= [...pool]
-      extended.push(tool)
-      index = { texts: [...index.texts, text], ids: new Map(index.ids).set(text, id) }
-      poolIndexes.set(extended, index)
+      let targetPool = extended
+      let targetTexts = nextTexts
+      let targetIds = nextIds
+      if (targetPool === undefined || targetTexts === undefined || targetIds === undefined) {
+        targetPool = [...pool]
+        targetTexts = [...index.texts]
+        targetIds = new Map(index.ids)
+        extended = targetPool
+        nextTexts = targetTexts
+        nextIds = targetIds
+      }
+      id = targetPool.length
+      targetPool.push(tool)
+      targetTexts.push(text)
+      targetIds.set(text, id)
     }
     return id
   })
+  if (extended !== undefined && nextTexts !== undefined && nextIds !== undefined) {
+    poolIndexes.set(extended, { texts: nextTexts, ids: nextIds })
+  }
   return { pool: extended ?? pool, ids, texts }
 }
 

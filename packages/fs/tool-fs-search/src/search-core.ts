@@ -384,7 +384,10 @@ export function previewLine(line: string, maxBytes: number): string {
  */
 export function retainGrepMatches(matches: GrepMatch[], maxMatches: number, maxLineBytes: number): RetainedItems<GrepMatch> {
   const retainer = new ItemRetainer<GrepMatch>({ kind: 'head', maxItems: maxMatches })
-  for (const match of matches) retainer.push({ ...match, line: previewLine(match.line, maxLineBytes) })
+  for (let index = 0; index < matches.length; index++) {
+    const match = matches[index] as GrepMatch
+    retainer.push(index < maxMatches ? { ...match, line: previewLine(match.line, maxLineBytes) } : match)
+  }
   return retainer.finish()
 }
 

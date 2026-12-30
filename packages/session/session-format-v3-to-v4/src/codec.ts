@@ -46,15 +46,24 @@ export const releasedV4SessionFormatCodec = Object.freeze({
   createDecoder(value, recovery) {
     const [header, side] = physicalV2(value)
     const decoder = releasedV2SessionFormatCodec.createDecoder(header, recovery)
+    let lastContext: Parameters<typeof decoder.decodeRow>[1] | undefined
+    let boundContext: {
+      emitRun: Parameters<typeof decoder.decodeRow>[1]['emitRun']
+      emitEvent: Parameters<typeof decoder.decodeRow>[1]['emitEvent']
+    } | undefined
     return {
       ...decoder,
       header: { ...decoder.header, ...side, version: 4 },
       decodeRow(row, context) {
         assertV4RowAdmission(row)
-        decoder.decodeRow(row, {
-          emitRun: context.emitRun.bind(context),
-          emitEvent: context.emitEvent.bind(context),
-        })
+        if (context !== lastContext || boundContext === undefined) {
+          lastContext = context
+          boundContext = {
+            emitRun: context.emitRun.bind(context),
+            emitEvent: context.emitEvent.bind(context),
+          }
+        }
+        decoder.decodeRow(row, boundContext)
       },
     }
   },

@@ -111,9 +111,12 @@ export function agentEvents(ctx: Context, agent: Agent, carrier: Scoped<Agent> =
       for (const callback of callbacks) {
         try {
           const returned: unknown = callback(...args)
-          void Promise.resolve(returned).catch((error: unknown) => {
-            ctx.logger.warn(`agent event "${name}" listener rejected: ${String(error)}`)
-          })
+          if (returned !== null && (typeof returned === 'object' || typeof returned === 'function')
+            && typeof (returned as { then?: unknown }).then === 'function') {
+            void Promise.resolve(returned).catch((error: unknown) => {
+              ctx.logger.warn(`agent event "${name}" listener rejected: ${String(error)}`)
+            })
+          }
         } catch (error: unknown) {
           ctx.logger.warn(`agent event "${name}" listener threw: ${String(error)}`)
         }
